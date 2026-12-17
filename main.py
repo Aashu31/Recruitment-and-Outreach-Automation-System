@@ -1,9 +1,9 @@
 """
-Main CLI Entry Point — Phase 5, Sub-Phase 5.1
+Main CLI Entry Point — Phase 5 (Sub-Phases 5.1 & 5.2)
 Recruitment and Outreach Automation System
 
 Interactive Rich CLI with startup validation, menu routing, SEND gate,
-and dispatch to all sub-phases (scraping, outreach, follow-up, reply sync).
+and dispatch to all sub-phases (scraping, outreach, follow-up, reply sync, batch mode).
 """
 
 from __future__ import annotations
@@ -11,9 +11,10 @@ from __future__ import annotations
 import sys
 import os
 import signal
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+from dataclasses import dataclass
 
 # Rich UI
 from rich.console import Console
@@ -293,30 +294,126 @@ def _run_analytics() -> None:
 
 
 def _run_batch_mode() -> None:
-    """Automated batch mode (Option 8) - placeholder for Phase 5.2."""
-    console.print("[yellow]Option 8 (Automated Batch Mode) not yet implemented (Phase 5.2).[/yellow]")
-    console.print("[dim]Will orchestrate: login → scrape → follow-up → reply sync → analytics[/dim]")
+    """Automated end-to-end batch mode (Option 8)."""
+    console.print()
+    console.print(Panel(
+        Text.from_markup(
+            "[bold]AUTOMATED BATCH MODE (Option 8)[/bold]\n\n"
+            "Runs end-to-end pipeline for selected candidates:\n"
+            "  1. Scrape LinkedIn leads → recruiters.csv\n"
+            "  2. Load pending leads from recruiters.csv\n"
+            "  3. SEND gate → Dispatch cold emails (gmail_sender)\n"
+            "  4. Optional: Follow-up batch (followup_sender)\n"
+            "  5. Optional: Reply sync (imap_reply_detector)\n"
+            "  6. Final summary table"
+        ),
+        title="[bold]Option 8: Automated Batch Mode[/bold]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+    
+    # Batch configuration prompts
+    console.print("\n[bold]Batch Configuration:[/bold]")
+    
+    # Test vs Live mode
+    test_mode = Confirm.ask("Run in Test Mode? (dry-run / test inbox safety)", default=True)
+    test_recipient = None
+    if test_mode:
+        test_recipient = _get_test_recipient()
+    
+    # Select candidates
+    candidate_ids = _select_batch_candidates()
+    if not candidate_ids:
+        return
+    
+    # Filter candidates with valid resumes
+    valid_candidates = []
+    for cid in candidate_ids:
+        profile = client_config.CLIENTS.get(cid, {})
+        resume_paths = profile.get("resume_candidates", [])
+        if any(Path(p).exists() for p in resume_paths):
+            valid_candidates.append(cid)
+        else:
+            console.print(f"[yellow]Skipping {cid}: no resume found in clients/[/yellow]")
+    
+    if not valid_candidates:
+        console.print("[red]No candidates with valid resumes. Aborting.[/red]")
+        return
+    
+    # Daily send limit
+    global_limit = Prompt.ask(
+        "Global daily send limit",
+        default=str(gmail_sender.DEFAULT_DAILY_SEND_LIMIT),
+        choices=[str(i) for i in range(1, 101)]
+    )
+    global_limit = int(global_limit)
+    
+    # Optional toggles
+    run_reply_sync = Confirm.ask("Run IMAP reply sync before outreach?", default=False)
+    run_followups = Confirm.ask("Process follow-ups after outreach?", default=False)
+    
+    # Confirm before starting
+    console.print()
+    console.print(Panel(
+        Text.from_markup(
+            f"[bold]Batch Configuration Summary:[/bold]\n\n"
+            f"Mode: {'[yellow]TEST[/yellow]' if test_mode else '[red]LIVE[/red]'}\n"
+            f"Candidates: {len(valid_candidates)} ({', '.join(valid_candidates)})\n"
+            f"Global Daily Limit: {global_limit}\n"
+            f"Reply Sync: {'Yes' if run_reply_sync else 'No'}\n"
+            f"Follow-ups: {'Yes' if run_followups else 'No'}\n\n"
+            f"[bold]Type exactly [u]SEND[/u] to start batch, or anything else to cancel.[/bold]"
+        ),
+        title="[bold]Batch Confirmation[/bold]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+    
+    if not Confirm.ask("Proceed with batch?"):
+        console.print("[yellow]Batch cancelled.[/yellow]")
+        return
+    
+    # Start batch execution
+    _run_batch_execution(
+        candidate_ids=valid_candidates,
+        test_mode=test_mode,
+        test_recipient=_get_test_recipient() if test_mode else None,
+        global_limit=global_limit,
+        run_reply_sync=run_reply_sync,
+        run_followups=run_followups,
+    )
 
 
-def _select_candidate() -> Optional[str]:
-    """Interactive candidate selection from CLIENTS config."""
+def _select_batch_candidates() -> List[str]:
+    """Select which candidates to process in batch mode."""
     candidates = list(client_config.CLIENTS.keys())
     if not candidates:
         console.print("[red]No candidates configured in client_config.py[/red]")
-        return None
+        return []
     
-    if len(candidates) == 1:
-        console.print(f"[dim]Auto-selected sole candidate: {candidates[0]}[/dim]")
-        return candidates[0]
-    
-    console.print("\n[bold]Select Candidate:[/bold]")
+    console.print("\n[bold]Select Candidates for Batch:[/bold]")
+    console.print("  [cyan]a[/cyan]. All valid candidates (auto-skip missing resumes)")
     for i, cid in enumerate(candidates, 1):
         name = client_config.CLIENTS[cid].get("name", cid)
-        console.print(f"  [cyan]{i}[/cyan]. {name} ({cid})")
+        has_resume = any(Path(p).exists() for p in client_config.CLIENTS[cid].get("resume_candidates", []))
+        status = "✅" if has_resume else "⚠️  (no resume)"
+        console.print(f"  [cyan]{i}[/cyan]. {name} ({cid}) {status}")
+    
+    console.print("  [cyan]q[/cyan]. Back to menu")
     
     while True:
-        choice = Prompt.ask("Select candidate number", choices=[str(i) for i in range(1, len(candidates)+1)])
-        return candidates[int(choice) - 1]
+        choice = Prompt.ask("Select option", choices=[str(i) for i in range(1, len(candidates)+1)] + ["a", "q"])
+        if choice.lower() == "q":
+            return []
+        if choice.lower() == "a":
+            return candidates
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(candidates):
+                return [candidates[idx]]
+        except ValueError:
+            pass
+        console.print("[red]Invalid choice[/red]")
 
 
 def _get_test_recipient() -> Optional[str]:
@@ -325,7 +422,371 @@ def _get_test_recipient() -> Optional[str]:
 
 
 # =============================================================================
-# Main Application Loop
+# Batch Mode (Option 8) - Phase 5.2
+# =============================================================================
+
+@dataclass
+class BatchCandidateResult:
+    """Per-candidate batch execution results."""
+    candidate_id: str
+    candidate_name: str
+    scraped_pending: int = 0
+    scraped_mismatched: int = 0
+    sent: int = 0
+    skipped_dupe_limit: int = 0
+    failed: int = 0
+    followups_sent: int = 0
+    replies_synced: int = 0
+    error: Optional[str] = None
+
+
+def _run_batch_mode() -> None:
+    """Automated end-to-end batch mode (Option 8)."""
+    console.print()
+    console.print(Panel(
+        Text.from_markup(
+            "[bold]AUTOMATED BATCH MODE (Option 8)[/bold]\n\n"
+            "Runs end-to-end pipeline for selected candidates:\n"
+            "  1. Scrape LinkedIn leads → recruiters.csv\n"
+            "  2. Load pending leads from recruiters.csv\n"
+            "  2. SEND gate → Dispatch cold emails (gmail_sender)\n"
+            "  3. Optional: Follow-up batch (followup_sender)\n"
+            "  4. Optional: Reply sync (imap_reply_detector)\n"
+            "  5. Final summary table"
+        ),
+        title="[bold]Option 8: Automated Batch Mode[/bold]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+    
+    # Batch configuration prompts
+    console.print("\n[bold]Batch Configuration:[/bold]")
+    
+    # Test vs Live mode
+    test_mode = Confirm.ask("Run in Test Mode? (dry-run / test inbox safety)", default=True)
+    test_recipient = None
+    if test_mode:
+        test_recipient = _get_test_recipient()
+    
+    # Select candidates
+    candidate_ids = _select_batch_candidates()
+    if not candidate_ids:
+        return
+    
+    # Filter candidates with valid resumes
+    valid_candidates = []
+    for cid in candidate_ids:
+        profile = client_config.CLIENTS.get(cid, {})
+        resume_paths = profile.get("resume_candidates", [])
+        if any(Path(p).exists() for p in resume_paths):
+            valid_candidates.append(cid)
+        else:
+            console.print(f"[yellow]Skipping {cid}: no resume found in clients/[/yellow]")
+    
+    if not valid_candidates:
+        console.print("[red]No candidates with valid resumes. Aborting.[/red]")
+        return
+    
+    # Daily send limit
+    global_limit = Prompt.ask(
+        "Global daily send limit",
+        default=str(gmail_sender.DEFAULT_DAILY_SEND_LIMIT),
+        choices=[str(i) for i in range(1, 101)]
+    )
+    global_limit = int(global_limit)
+    
+    # Optional toggles
+    run_reply_sync = Confirm.ask("Run IMAP reply sync before outreach?", default=False)
+    run_followups = Confirm.ask("Process follow-ups after outreach?", default=False)
+    
+    # Confirm before starting
+    console.print()
+    console.print(Panel(
+        Text.from_markup(
+            f"[bold]Batch Configuration Summary:[/bold]\n\n"
+            f"Mode: {'[yellow]TEST[/yellow]' if test_mode else '[red]LIVE[/red]'}\n"
+            f"Candidates: {len(valid_candidates)} ({', '.join(valid_candidates)})\n"
+            f"Global Daily Limit: {global_limit}\n"
+            f"Reply Sync: {'Yes' if run_reply_sync else 'No'}\n"
+            f"Follow-ups: {'Yes' if run_followups else 'No'}\n\n"
+            f"[bold]Type exactly [u]SEND[/u] to start batch, or anything else to cancel.[/bold]"
+        ),
+        title="[bold]Batch Confirmation[/bold]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+    
+    if not Confirm.ask("Proceed with batch?"):
+        console.print("[yellow]Batch cancelled.[/yellow]")
+        return
+    
+    # Start batch execution
+    _run_batch_execution(
+        candidate_ids=valid_candidates,
+        test_mode=test_mode,
+        test_recipient=_get_test_recipient() if test_mode else None,
+        global_limit=global_limit,
+        run_reply_sync=run_reply_sync,
+        run_followups=run_followups,
+    )
+
+
+def _get_test_recipient() -> Optional[str]:
+    """Prompt for test recipient email in test mode."""
+    return Prompt.ask("Test recipient email (or press Enter for dry-run)", default="")
+
+
+def _select_batch_candidates() -> List[str]:
+    """Select which candidates to process in batch mode."""
+    candidates = list(client_config.CLIENTS.keys())
+    if not candidates:
+        console.print("[red]No candidates configured in client_config.py[/red]")
+        return []
+    
+    console.print("\n[bold]Select Candidates for Batch:[/bold]")
+    console.print("  [cyan]a[/cyan]. All valid candidates (auto-skip missing resumes)")
+    for i, cid in enumerate(candidates, 1):
+        name = client_config.CLIENTS[cid].get("name", cid)
+        has_resume = any(Path(p).exists() for p in client_config.CLIENTS[cid].get("resume_candidates", []))
+        status = "✅" if has_resume else "⚠️  (no resume)"
+        console.print(f"  [cyan]{i}[/cyan]. {name} ({cid}) {status}")
+    
+    console.print("  [cyan]q[/cyan]. Back to menu")
+    
+    while True:
+        choice = Prompt.ask("Select option", choices=[str(i) for i in range(1, len(candidates)+1)] + ["a", "q"])
+        if choice.lower() == "q":
+            return []
+        if choice.lower() == "a":
+            return candidates
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(candidates):
+                return [candidates[idx]]
+        except ValueError:
+            pass
+        console.print("[red]Invalid choice[/red]")
+
+
+def _run_batch_execution(
+    candidate_ids: List[str],
+    test_mode: bool,
+    test_recipient: Optional[str],
+    global_limit: int,
+    run_reply_sync: bool,
+    run_followups: bool,
+) -> List[BatchCandidateResult]:
+    """Execute the batch pipeline for all candidates."""
+    results: List[BatchCandidateResult] = []
+    
+    # Initialize LinkedIn session once
+    console.print("[cyan]Initializing LinkedIn session...[/cyan]")
+    if not linkedin_login.is_session_valid():
+        console.print("[red]LinkedIn session invalid. Run Option 2 first.[/red]")
+        return []
+    
+    # Initialize browser context once
+    browser, context = None, None
+    try:
+        browser, context = linkedin_scraper.get_authenticated_browser()
+    except Exception as e:
+        console.print(f"[red]Failed to initialize LinkedIn browser: {e}[/red]")
+        return []
+    
+    total_sent = 0
+    global_remaining = 0  # Will be set per candidate from their daily limit
+    
+    try:
+        # Run reply sync first if requested
+        if run_reply_sync:
+            console.print("[cyan]Running IMAP reply sync...[/cyan]")
+            try:
+                sync_result = imap_reply_detector.sync_replies(test_mode=False)
+                console.print(f"[green]Reply sync: {result.new_replies_marked} marked[/green]")
+            except Exception as e:
+                console.print(f"[yellow]Reply sync failed: {e}[/yellow]")
+        
+        # Process each candidate
+        for idx, candidate_id in enumerate(candidate_ids, 1):
+            if total_sent >= sum(client_config.get_candidate_settings(c).get("daily_limit", gmail_sender.DEFAULT_DAILY_SEND_LIMIT) for c in candidate_ids):
+                console.print("[yellow]Global send limit reached. Stopping.[/yellow]")
+                break
+            
+            candidate_name = client_config.CLIENTS[candidate_id].get("name", candidate_id)
+            console.print(f"\n[bold cyan]=== Candidate {idx}/{len(candidate_ids)}: {candidate_name} ({candidate_id}) ===[/bold cyan]")
+            
+            result = BatchCandidateResult(
+                candidate_id=candidate_id,
+                candidate_name=client_config.CLIENTS[candidate_id].get("name", candidate_id),
+            )
+            
+            try:
+                # 1. SCRAPE
+                console.print("[cyan]Scraping LinkedIn leads...[/cyan]")
+                scrape_results = linkedin_scraper.scrape_candidate_roles(
+                    candidate_id, browser, context
+                )
+                result.scraped_pending = len([l for l in scrape_results if l.get("email_sent_status") == "pending"])
+                result.scraped_mismatched = len([l for l in scrape_results if l.get("email_sent_status") == "mismatched_role"])
+                console.print(f"  Scraped: {result.scraped_pending} pending, {result.scraped_mismatched} mismatched")
+                
+                # 2. LOAD PENDING
+                pending = csv_store.get_pending_recruiters(candidate_id)
+                if not pending:
+                    console.print("[yellow]No pending leads for this candidate.[/yellow]")
+                    results.append(result)
+                    continue
+                
+                console.print(f"[cyan]Found {len(pending)} pending leads[/cyan]")
+                
+                # 3. SEND GATE (Live Mode)
+                if not test_mode:
+                    candidate_profile = client_config.CLIENTS[candidate_id]
+                    candidate_name = candidate_profile.get("name", candidate_id)
+                    candidate_settings = client_config.get_candidate_settings(candidate_id)
+                    daily_limit = candidate_settings.get("daily_limit", gmail_sender.DEFAULT_DAILY_SEND_LIMIT)
+                    
+                    summary = {
+                        "candidate": candidate_name,
+                        "role": client_config.CANDIDATE_ROLES.get(candidate_id, {}).get("primary_role", ""),
+                        "recipient_count": min(len(pending), daily_limit),
+                        "subject_sample": f"Application for {client_config.CANDIDATE_ROLES.get(candidate_id, {}).get('primary_role', '')} - {candidate_name}",
+                        "daily_limit": daily_limit,
+                        "remaining_quota": daily_limit,
+                        "test_mode": False,
+                    }
+                    
+                    if not _prompt_confirm_send(summary):
+                        console.print("[yellow]Send cancelled by user. Skipping candidate.[/yellow]")
+                        result.error = "Cancelled at SEND gate"
+                        results.append(result)
+                        continue
+                
+                # 4. DISPATCH
+                try:
+                    results_dispatch = gmail_sender.send_outreach_batch(
+                        leads=pending[:daily_limit],  # Respect daily limit
+                        candidate=candidate_id,
+                        test_mode=test_mode,
+                        test_recipient=test_recipient,
+                        max_sends=daily_limit,
+                    )
+                    
+                    for r in results_dispatch:
+                        if r.success and not r.skipped:
+                            result.sent += 1
+                        elif r.skipped:
+                            result.skipped_dupe_limit += 1
+                        else:
+                            result.failed += 1
+                    
+                    console.print(f"  [green]Dispatched: {result.sent} sent, {result.skipped_dupe_limit} skipped, {result.failed} failed[/green]")
+                    
+                except gmail_sender.SMTPAuthError as e:
+                    console.print(f"[red]Auth error: {e}[/red]")
+                    result.error = f"Auth: {e}"
+                    results.append(result)
+                    break  # Fatal - stop batch
+                except gmail_sender.SMTPError as e:
+                    console.print(f"[red]SMTP error: {e}[/red]")
+                    result.error = f"SMTP: {e}"
+                    results.append(result)
+                    continue  # Continue to next candidate
+                except Exception as e:
+                    console.print(f"[red]Unexpected error: {e}[/red]")
+                    result.error = str(e)
+                    results.append(result)
+                    continue
+                
+                # 5. FOLLOW-UPS (optional)
+                if run_followups and result.sent > 0:
+                    try:
+                        fu_results = followup_sender.send_followup_batch(
+                            candidate=candidate_id,
+                            test_mode=test_mode,
+                            test_recipient=test_recipient,
+                            cleanup_working_docx=True,
+                        )
+                        result.followups_sent = sum(1 for r in fu_results if r.success and not r.skipped)
+                        console.print(f"  [green]Follow-ups: {result.followups_sent} sent[/green]")
+                    except Exception as e:
+                        console.print(f"[yellow]Follow-ups failed: {e}[/yellow]")
+                
+            except Exception as e:
+                console.print(f"[red]Candidate {candidate_id} failed: {e}[/red]")
+                result.error = str(e)
+                results.append(result)
+                continue  # Continue to next candidate
+            
+            results.append(result)
+        
+    finally:
+        # Cleanup browser
+        try:
+            if context:
+                context.close()
+        except Exception:
+            pass
+        try:
+            if browser:
+                browser.close()
+        except Exception:
+            pass
+    
+    # Final summary
+    _print_batch_summary(results)
+    return results
+
+
+def _print_batch_summary(results: List[BatchCandidateResult]) -> None:
+    """Print end-of-batch summary table."""
+    console.print()
+    table = Table(title="Batch Execution Summary", show_header=True, header_style="bold magenta", border_style="green")
+    table.add_column("Candidate", style="bold cyan")
+    table.add_column("Scraped\n(Pending)", justify="center")
+    table.add_column("Mismatched", justify="center")
+    table.add_column("Sent", justify="center", style="green")
+    table.add_column("Skipped\n(Dup/Limit)", justify="center", style="yellow")
+    table.add_column("Failed", justify="center", style="red")
+    table.add_column("Follow-ups", justify="center", style="blue")
+    table.add_column("Replies\nSynced", justify="center", style="cyan")
+    
+    total_scraped = total_mismatched = total_sent = total_skipped = total_failed = total_fu = total_replies = 0
+    
+    for r in results:
+        table.add_row(
+            r.candidate_name,
+            str(r.scraped_pending),
+            str(r.scraped_mismatched),
+            str(r.sent),
+            str(r.skipped_dupe_limit),
+            str(r.failed),
+            str(r.followups_sent),
+            str(r.replies_synced),
+        )
+        total_scraped += r.scraped_pending
+        total_mismatched += r.scraped_mismatched
+        total_sent += r.sent
+        total_skipped += r.skipped_dupe_limit
+        total_failed += r.failed
+        total_fu += r.followups_sent
+    
+    # Add totals row
+    table.add_row(
+        "[bold]TOTAL[/bold]",
+        str(total_scraped),
+        str(total_mismatched),
+        f"[green]{total_sent}[/green]",
+        f"[yellow]{total_skipped}[/yellow]",
+        f"[red]{total_failed}[/red]",
+        f"[blue]{total_fu}[/blue]",
+        "[dim]—[/dim]",  # replies synced handled separately
+    )
+    
+    console.print(table)
+    console.print()
+
+
 # =============================================================================
 
 def main() -> int:
