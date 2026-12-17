@@ -13,11 +13,18 @@ import os
 import re
 import urllib.parse
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Set
 from playwright.sync_api import sync_playwright, Page, BrowserContext, Browser, Locator
 from client_config import get_search_roles, get_exclusion_keywords, CANDIDATE_ROLES
 from csv_store import append_recruiter, auto_migrate_csvs
 from env_loader import load_env
+
+# Try to import BeautifulSoup for text node parsing
+try:
+    from bs4 import BeautifulSoup
+    HAS_BS4 = True
+except ImportError:
+    HAS_BS4 = False
 
 
 # =============================================================================
@@ -116,6 +123,193 @@ def extract_post_url_via_clipboard(page: Page, card: Locator, timeout_ms: int = 
     Alias for extract_post_url_via_clipboard for backward compatibility.
     """
     return extract_post_url_via_clipboard(page, card)
+
+
+# =============================================================================
+# Contact Extraction Helpers (Sub-Phase 2.4)
+# =============================================================================
+
+def extract_emails_from_card(card: Locator, raw_text: str) -> List[str]:
+    """
+    Extract recruiter email addresses from a post card.
+    
+    Priority order:
+    1. mailto: anchor links (a[href^='mailto:']) - strip 'mailto:' and query params
+    2. Whitespace-separated text nodes via regex on BeautifulSoup-parsed text
+    
+    Returns deduplicated, lowercase, normalized emails in order of discovery.
+    """
+    emails: List[str] = []
+    seen: Set[str] = set()
+    
+    def normalize_email(email: str) -> str:
+        """Normalize email: lowercase, strip trailing punctuation, remove mailto: and query params."""
+        email = email.strip().lower()
+        # Remove mailto: prefix
+        if email.startswith("mailto:"):
+            email = email[7:]
+        # Strip query parameters
+        if "?" in email:
+            email = email.split("?")[0]
+        # Strip trailing punctuation that might be captured
+        email = email.rstrip(".,;)")
+        return email
+    
+    def add_email(email: str) -> None:
+        """Add email if valid and not seen."""
+        normalized = normalize_email(email)
+        # Validate with regex
+        if EMAIL_REGEX.fullmatch(normalized) and normalized not in seen:
+            seen.add(normalized)
+            emails.append(normalized)
+    
+    try:
+        # 1. Check mailto: links first (highest priority)
+        mailto_links = card.locator("a[href^='mailto:']").all()
+        for link in mailto_links:
+            href = link.get_attribute("href") or ""
+            if href.startswith("mailto:"):
+                email = href[7:]  # Remove "mailto:" prefix
+                # Split on ? to remove query params
+                if "?" in email:
+                    email = email.split("?")[0]
+                add_email(email)
+    except Exception:
+        pass
+    
+    try:
+        # 2. Extract from text nodes (whitespace-separated)
+        # Get full HTML of card for BeautifulSoup parsing
+        html = card.inner_html()
+        if HAS_BS4 and html:
+            soup = BeautifulSoup(html, "html.parser")
+            # Get text, split by whitespace to find emails
+            text = soup.get_text(" ")
+            # Find all email-like patterns
+            email_matches = EMAIL_REGEX.findall(text)
+            for email in email_matches:
+                add_email(email)
+        else:
+            # Fallback: use raw text from Playwright
+            text = card.inner_text()
+            email_matches = EMAIL_REGEX.findall(text)
+            for email in email_matches:
+                add_email(email)
+    except Exception:
+        pass
+    
+    return emails
+
+
+def extract_recruiter_name(card: Locator) -> str:
+    """
+    Extract recruiter name from LinkedIn profile link (/in/).
+    
+    Locates a[href*='/in/'] anchor, extracts visible display name,
+    strips connection degree badges (• 2nd, • 3rd+), extra whitespace.
+    
+    Returns "Unknown Recruiter" if no valid profile link found.
+    """
+    try:
+        # Find all /in/ links in the card
+        profile_links = card.locator("a[href*='/in/']").all()
+        
+        for link in profile_links:
+            href = link.get_attribute("href") or ""
+            if "/in/" not in href:
+                continue
+            
+            # Get visible text of the link
+            name = link.inner_text().strip()
+            
+            # Clean up the name
+            # Remove connection degree badges (• 2nd, • 3rd+, etc.)
+            name = re.sub(r"\s*[•●]\s*(1st|2nd|3rd\+?|3rd|1st|2nd|3rd)", "", name, flags=re.IGNORECASE)
+            # Remove connection count if present (e.g., "500+ connections")
+            name = re.sub(r"\s*\d+\+?\s*connections?", "", name, flags=re.IGNORECASE)
+            # Remove degree indicators
+            name = re.sub(r"\s*(1st|2nd|3rd|3rd\+)\s*", " ", name, flags=re.IGNORECASE)
+            # Clean up extra whitespace
+            name = re.sub(r"\s+", " ", name).strip()
+            # Remove common LinkedIn suffixes
+            name = re.sub(r"\s*\|\s*LinkedIn\s*$", "", name, flags=re.IGNORECASE)
+            
+            # Validate: must have some meaningful content
+            if len(name) >= 2 and not name.lower() in ["unknown", "linkedin", "member"]:
+                return name
+    except Exception:
+        pass
+    
+    return "Unknown Recruiter"
+
+
+def clean_job_description(text: str) -> str:
+    """
+    Clean and normalize job description text.
+    
+    - Normalizes whitespace (collapse multiple spaces/tabs)
+    - Preserves meaningful line breaks (for bullet lists, paragraphs)
+    - Removes zero-width spaces and other invisible characters
+    - Strips leading/trailing whitespace
+    """
+    if not text:
+        return ""
+    
+    # Replace zero-width and other invisible chars
+    text = text.replace("\u200b", "").replace("\ufeff", "")
+    
+    # Normalize line endings
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    
+    # Collapse multiple spaces/tabs (but preserve line breaks)
+    lines = text.split("\n")
+    cleaned_lines = []
+    for line in lines:
+        # Collapse multiple spaces/tabs within line
+        line = re.sub(r"[ \t]+", " ", line).strip()
+        if line:  # Only keep non-empty lines
+            cleaned_lines.append(line)
+    
+    # Join with single newlines, collapse multiple consecutive newlines
+    result = "\n".join(cleaned_lines)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    
+    return result.strip()
+
+
+def extract_post_data(card: Locator) -> Dict[str, Any]:
+    """
+    Extract recruiter name, email, post URL, and job description from a post card.
+    Returns dict with keys matching csv_store.py schema.
+    """
+    data = {
+        "recruiter_name": "",
+        "recruiter_email": "",
+        "role": "",
+        "post_url": "",
+        "job_description": "",
+        "email_sent_status": "pending",
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+    try:
+        # Get full post text (expanded after "See more" click)
+        text_elements = card.locator(POST_TEXT_SELECTOR).all()
+        full_text = "\n".join([elem.inner_text() for elem in text_elements])
+        data["job_description"] = clean_job_description(full_text)
+        
+        # Extract recruiter email (Sub-Phase 2.4)
+        emails = extract_emails_from_card(card, full_text)
+        if emails:
+            data["recruiter_email"] = emails[0]  # Use first valid email
+        
+        # Extract recruiter name from profile link (Sub-Phase 2.4)
+        data["recruiter_name"] = extract_recruiter_name(card)
+        
+    except Exception as e:
+        print(f"  [EXTRACT WARN] Failed to extract post data: {type(e).__name__}")
+    
+    return data
 
 
 # =============================================================================

@@ -351,3 +351,12 @@
   - Modified: `linkedin_scraper.py` (added `grant_clipboard_permissions()`, `extract_post_url_via_clipboard()`, integrated into scraping pipeline, URL cleaning via `urllib.parse.urlsplit`/`urlunsplit`)
   - Verified: clipboard permissions helper, clipboard clear/read, URL cleaning (scheme+netloc+path), graceful failure with Escape dismissal, integrated into scraping pipeline
 - **Handoff Notes for Next Skill:** Phase 2.3 complete. Clipboard URL interceptor integrated into scraping pipeline. Next: Sub-Phase 2.4 — email/profile extraction from post cards.
+
+### 2026-12-17 — document-manager-team (Phase 2.4 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create email extraction and recruiter profile name parsing helpers in `linkedin_scraper.py` for Phase 2, Sub-Phase 2.4 — mailto: link priority, BeautifulSoup text-node regex extraction, recruiter name from /in/ links, job description cleanup.
+- **Files Created / Modified:**
+  - Modified: `linkedin_scraper.py` (added `extract_emails_from_card()`, `extract_recruiter_name()`, `clean_job_description()`, integrated into `extract_post_data()`, BeautifulSoup for text-node parsing, mailto: priority, /in/ name cleaning)
+  - Verified: mailto: priority extraction, BeautifulSoup text-node regex, email deduplication, /in/ name cleaning (removes • 2nd, 3rd+ badges), job description cleanup (whitespace normalization, line break preservation)
+- **Handoff Notes for Next Skill:** Phase 2.4 complete. Contact extraction and post cleanup ready for integration with Sub-Phase 2.3 and 2.5. Next: Sub-Phase 2.5 — strict filtering integration with candidate-specific config.
