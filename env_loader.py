@@ -50,17 +50,23 @@ def load_env(env_path: str = None) -> None:
     load_dotenv(env_path, override=False)
 
 
+def _is_set(key: str) -> bool:
+    """True only when the variable exists and has non-whitespace content."""
+    value = os.getenv(key)
+    return bool(value and value.strip())
+
+
 def get_env(key: str, default: str = None) -> str:
     """Get environment variable with optional default. Never logs the value."""
     value = os.getenv(key)
-    return default if value is None or value == "" else value
+    return default if value is None or not value.strip() else value
 
 
 def apply_model_defaults() -> Dict[str, str]:
     """Apply locked model defaults for any missing model variables. Returns applied defaults."""
     applied = {}
     for key, default in MODEL_DEFAULTS.items():
-        if not os.getenv(key):
+        if not _is_set(key):
             os.environ[key] = default
             applied[key] = default
     return applied
@@ -79,18 +85,18 @@ def validate_environment(require_linkedin: bool = True) -> Tuple[List[str], List
 
     # Core required
     for var in REQUIRED_VARIABLES:
-        if not os.getenv(var):
+        if not _is_set(var):
             missing_required.append(var)
 
     # LinkedIn credentials (required for login & scraping)
     if require_linkedin:
         for var in LINKEDIN_VARIABLES:
-            if not os.getenv(var):
+            if not _is_set(var):
                 missing_required.append(var)
 
     # Fallback keys (optional but recommended)
     for var in FALLBACK_VARIABLES:
-        if not os.getenv(var):
+        if not _is_set(var):
             warnings.append(f"{var} not set — fallback provider unavailable")
 
     # Model defaults already applied by apply_model_defaults()
@@ -106,7 +112,7 @@ def get_config_summary() -> Dict[str, str]:
     """
     summary = {}
     for var in ALL_VARIABLES:
-        summary[var] = "set" if os.getenv(var) else "missing"
+        summary[var] = "set" if _is_set(var) else "missing"
     return summary
 
 

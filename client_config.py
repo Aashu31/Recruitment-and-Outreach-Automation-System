@@ -8,8 +8,9 @@ and shared filtering/hooking constants used across the pipeline.
 All values are exact blueprint specifications — no placeholders.
 """
 
+import re
 from pathlib import Path
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional, Tuple
 
 
 # =============================================================================
@@ -122,7 +123,6 @@ JD_KEYWORDS: List[str] = [
     "Scrum",
     "Microservices",
     "Serverless",
-    "GraphQL",
     "gRPC",
     "Message Queue",
     "RabbitMQ",
@@ -265,6 +265,37 @@ DOMAIN_MISMATCH_INDICATORS: Dict[str, List[str]] = {
 
 
 # =============================================================================
+# Operational Dispatch Settings (TRD §6.1, docs/05 §2.1)
+# =============================================================================
+# Kept outside CLIENTS so each candidate profile keeps exactly the 10 fields
+# locked in docs/05 §2.1.
+ADMIN_BCC_EMAIL: str = "admin@example.com"
+DEFAULT_FOLLOWUP_DAYS: int = 7
+DEFAULT_DAILY_SEND_LIMIT: int = 20
+
+CANDIDATE_SETTINGS: Dict[str, Dict[str, Any]] = {
+    "safi": {
+        "daily_limit": 20,
+        "followup_days": 7,
+        "customizer_module": None,
+    },
+}
+
+
+def get_candidate_settings(candidate_id: str) -> Dict[str, Any]:
+    """Resolve operational dispatch settings for a candidate (safe defaults)."""
+    if candidate_id not in CLIENTS:
+        raise KeyError(f"Unknown candidate: {candidate_id}")
+    defaults: Dict[str, Any] = {
+        "daily_limit": DEFAULT_DAILY_SEND_LIMIT,
+        "followup_days": DEFAULT_FOLLOWUP_DAYS,
+        "customizer_module": None,
+    }
+    settings = CANDIDATE_SETTINGS.get(candidate_id, {})
+    return {**defaults, **settings}
+
+
+# =============================================================================
 # Validation Helpers
 # =============================================================================
 
@@ -325,6 +356,25 @@ def validate_clients_config() -> List[str]:
         if "exclusion_keywords" not in roles or not isinstance(roles["exclusion_keywords"], list):
             errors.append(f"CANDIDATE_ROLES['{candidate_id}'] exclusion_keywords must be a list")
 
+    # 5. Operational dispatch settings
+    for candidate_id in CLIENTS:
+        settings = CANDIDATE_SETTINGS.get(candidate_id, {})
+        if not isinstance(settings, dict):
+            errors.append(f"CANDIDATE_SETTINGS['{candidate_id}'] must be a dict")
+            continue
+        limit = settings.get("daily_limit", DEFAULT_DAILY_SEND_LIMIT)
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            errors.append(f"CANDIDATE_SETTINGS['{candidate_id}'].daily_limit must be a positive integer")
+        days = settings.get("followup_days", DEFAULT_FOLLOWUP_DAYS)
+        if not isinstance(days, int) or isinstance(days, bool) or days <= 0:
+            errors.append(f"CANDIDATE_SETTINGS['{candidate_id}'].followup_days must be a positive integer")
+        hook = settings.get("customizer_module")
+        if hook is not None and (not isinstance(hook, str) or not hook.strip()):
+            errors.append(f"CANDIDATE_SETTINGS['{candidate_id}'].customizer_module must be None or a module name")
+
+    if not isinstance(ADMIN_BCC_EMAIL, str) or "@" not in ADMIN_BCC_EMAIL:
+        errors.append("ADMIN_BCC_EMAIL must be a configured email address")
+
     return errors
 
 
@@ -362,83 +412,293 @@ def get_exclusion_keywords(candidate_id: str) -> List[str]:
     return CANDIDATE_ROLES[candidate_id]["exclusion_keywords"]
 
 
+# Bench-marketing exclusion phrases, also exposed under the scraper's alias.
+BENCH_MARKETING_PHRASES: List[str] = BENCH_PHRASES
+
+# C2C eligibility: W2-only / full-time-only posts are rejected (FR-3.2)
+W2_ONLY_TERMS: List[str] = [
+    "w2 only",
+    "w-2 only",
+    "w2-only",
+    "w-2-only",
+    "full-time only",
+    "full time only",
+    "fulltime only",
+]
+
+# Explicit US location terms accepted by is_usa_job() (TRD §3.5)
+US_LOCATION_TERMS: List[str] = [
+    "united states",
+    "usa",
+    "u.s.",
+    "u.s.a.",
+    "remote - us",
+    "remote - usa",
+    "remote us",
+    "est",
+    "pst",
+    "cst",
+    "mst",
+]
+
+# Two-letter state codes that collide with common English words ("Java, or
+# Python", "based in ...", "contact me"). For these the code must be uppercase
+# before it is accepted as a location signal.
+_AMBIGUOUS_STATE_CODES = {
+    "OR", "IN", "ME", "OK", "HI", "DE", "LA", "MS", "PA", "AL", "AR", "ID", "OH",
+}
+
+# Greeting / boilerplate openers that are not the declared job title
+_GENERIC_OPENERS = (
+    "hi all",
+    "hello all",
+    "hi everyone",
+    "hello everyone",
+    "hi connections",
+    "hello connections",
+    "hi team",
+    "hello team",
+    "greetings",
+    "urgent requirement",
+    "urgent requirements",
+    "urgent hiring",
+    "we are hiring",
+    "we're hiring",
+    "hiring now",
+    "job opportunity",
+    "new job opportunity",
+    "job opening",
+)
+
+# Splits a declared title at the point where secondary skills/context begin:
+# "Java Developer with DevOps" -> "Java Developer"; "QA Engineer - Dallas" -> "QA Engineer"
+_TITLE_HEAD_SPLIT = re.compile(
+    r"\b(?:with|having|plus|including|and)\b|[(\-/\u2013\u2014|,]", re.IGNORECASE
+)
+
+
+def _normalize_for_filter(text: str) -> str:
+    """Normalize dash variants and horizontal whitespace for filter matching."""
+    normalized = (text or "")
+    for dash in ("\u2013", "\u2014", "\u2212"):
+        normalized = normalized.replace(dash, "-")
+    return re.sub(r"[ \t]+", " ", normalized)
+
+
+def _contains_term(text: str, term: str) -> bool:
+    """
+    Case-insensitive, whole-word phrase match.
+
+    Word boundaries keep short terms honest: "India" must not match
+    "Indianapolis", "QA" must not match "QATest", and the EST/PST timezone
+    terms must not match "latest"/"request".
+    """
+    if not term:
+        return False
+    pattern = r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])"
+    return re.search(pattern, text or "", re.IGNORECASE) is not None
+
+
+def _domain_key_for_role(target_role: str) -> str:
+    """
+    Map a candidate's target role to a DOMAIN_MISMATCH_INDICATORS key.
+
+    Returns "" when the target role is itself the domain being screened for
+    (e.g. a QA profile), so that domain is not treated as a mismatch.
+    """
+    role = (target_role or "").lower()
+    if "data engineer" in role:
+        return "data_engineer"
+    if "data scientist" in role or "machine learning" in role or "ml engineer" in role:
+        return "data_scientist"
+    if any(term in role for term in ("qa", "quality assurance", "salesforce", "devops", "sre")):
+        return ""
+    return "developer"
+
+
+def _strip_generic_opener(line: str) -> str:
+    """Remove a greeting/boilerplate prefix from a candidate title line."""
+    lowered = line.lower()
+    for opener in _GENERIC_OPENERS:
+        if lowered.startswith(opener):
+            return line[len(opener):].lstrip(" ,:;-")
+    return line
+
+
+def _extract_declared_title(post_text: str, max_chars: int = 200) -> str:
+    """
+    Parse the declared job title from the opening/header lines of a post.
+
+    - Skips blank lines and greeting/boilerplate openers ("Hi All", "We are
+      hiring", "Urgent requirement").
+    - Stops at the first sentence boundary so trailing body prose (e.g.
+      "Work closely with the QA team.") is never mistaken for the title.
+    """
+    for raw_line in _normalize_for_filter(post_text).splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip(" \t\u200b\u2022\u25cf*-|>")
+        if not line:
+            continue
+        line = _strip_generic_opener(line).strip()
+        if len(line) < 3:
+            continue
+        # First sentence only ("QA Engineer in Dallas, TX. Selenium." -> title)
+        line = re.split(r"(?<=[.!?])\s+", line, maxsplit=1)[0].strip(" .,:;!-")
+        if len(line) < 3:
+            continue
+        return line[:max_chars]
+    return ""
+
+
+def _role_head(title: str) -> str:
+    """Keep the declared role portion of a title, before skills/context modifiers."""
+    head = _TITLE_HEAD_SPLIT.split(title, maxsplit=1)[0].strip()
+    return head or title
+
+
+def _find_domain_mismatch(title: str, domain_key: str) -> Optional[str]:
+    """
+    Return the first DOMAIN_MISMATCH_INDICATORS term in the declared role head.
+
+    Only the role head is judged, so "Java Developer with DevOps" stays a
+    developer post while "DevOps Engineer with Java" is classified mismatched.
+    """
+    head = _role_head(title)
+    for indicator in DOMAIN_MISMATCH_INDICATORS.get(domain_key, []):
+        if _contains_term(head, indicator):
+            return indicator
+    return None
+
+
 def is_usa_job(job_text: str) -> bool:
     """
-    Check if a job posting is US-based.
-    Returns True if US city/state or explicit US term found,
-    False if any NON_USA_INDICATORS found.
-    """
-    text_lower = job_text.lower()
+    Stage 1 geographic validation (TRD §3.5).
 
-    # Check for non-US indicators first
+    Reject when any NON_USA_INDICATORS entry matches; accept when a US
+    city/state signal (e.g. "Dallas, TX") or an explicit US term (e.g. "USA",
+    "United States", "Remote - US", "EST") is present.
+    """
+    text = _normalize_for_filter(job_text if isinstance(job_text, str) else "")
+    if not text.strip():
+        return False
+
+    # 1. Reject immediately on any non-US indicator
     for indicator in NON_USA_INDICATORS:
-        if indicator.lower() in text_lower:
+        if _contains_term(text, indicator):
             return False
 
-    # Check for explicit US terms
-    us_terms = ["united states", "usa", "u.s.", "remote - us", "remote - usa", "remote united states"]
-    for term in us_terms:
-        if term in text_lower:
+    # 2. Accept explicit US terms
+    for term in US_LOCATION_TERMS:
+        if _contains_term(text, term):
             return True
 
-    # Check for US city/state patterns (e.g., "Dallas, TX", "Remote - Dallas, TX")
+    # 3. Accept "City, ST" / "City ST" state signals
     for state in US_STATES:
-        # Match patterns like "Dallas, TX" or "Dallas TX" or "Remote - Dallas, TX"
-        import re
-        pattern = rf"\b\w+,?\s*{re.escape(state)}\b"
-        if re.search(pattern, job_text):
+        ambiguous = state in _AMBIGUOUS_STATE_CODES
+        flags = 0 if ambiguous else re.IGNORECASE
+        # Comma form: "Dallas, TX"
+        if re.search(rf",\s*{state}(?![A-Za-z])", text, flags):
+            return True
+        # No-comma form: "Dallas TX" (only for unambiguous codes, so
+        # "Java or Python" can never be read as Oregon)
+        if not ambiguous and re.search(
+            rf"[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+{state}(?![A-Za-z])", text
+        ):
             return True
 
+    # 4. Accept major US city names
     for city in US_CITIES:
-        pattern = rf"\b{re.escape(city)}\b"
-        if re.search(pattern, job_text):
+        if _contains_term(text, city):
             return True
 
     return False
 
 
-def matches_strict_filter(job_text: str, candidate_id: str) -> tuple[bool, str]:
+# Canonical lead/filter status constants (docs/04 §5.1)
+PENDING_STATUS = "pending"
+MISMATCHED_STATUS = "mismatched_role"
+
+
+def classify_post(
+    post_text: str,
+    target_role: str,
+    exclusion_keywords: Optional[List[str]] = None,
+) -> Tuple[bool, str, str]:
     """
-    Strict filtering for job postings.
-    Returns (passes, reason).
+    Strict relevance & domain classification (TRD §3.5, FR-3.2).
+
+    Returns (is_match, status, reason):
+      - (False, "non_usa", ...)           skipped - no US signal / non-US indicator
+      - (False, "w2_only", ...)           skipped - W2-only or full-time-only
+      - (False, "bench_marketing", ...)   skipped - bench / hotlist solicitation
+      - (False, "mismatched_role", ...)   persisted as filtered (domain mismatch)
+      - (False, "exclusion_keyword", ...) skipped - candidate-specific exclusion term
+      - (True, "pending", ...)            persisted as actionable
     """
-    text_lower = job_text.lower()
+    text = _normalize_for_filter(post_text if isinstance(post_text, str) else "")
+    if not text.strip():
+        return False, "non_usa", "Empty post text"
 
-    # 1. Must be US-based
-    if not is_usa_job(job_text):
-        return False, "non_usa"
+    # 1. Geographic validation (stage 1)
+    if not is_usa_job(text):
+        return False, "non_usa", "No US location signal (or non-US indicator matched)"
 
-    # 2. Must be C2C-eligible (not W2-only or full-time-only)
-    w2_only_terms = ["w2 only", "w-2 only", "w2-only", "w-2 only", "full-time only", "fulltime only"]
-    for term in w2_only_terms:
-        if term in job_text.lower():
-            return False, "w2_only"
+    # 2. C2C eligibility - W2-only / full-time-only posts are not C2C
+    for term in W2_ONLY_TERMS:
+        if _contains_term(text, term):
+            return False, "w2_only", f"W2/full-time-only term: {term}"
 
-    # 3. Bench marketing exclusion
-    for phrase in BENCH_PHRASES:
-        if phrase in job_text.lower():
-            return False, "bench_marketing"
+    # 3. Bench-marketing / consultant-hotlist exclusion
+    for phrase in BENCH_MARKETING_PHRASES:
+        if _contains_term(text, phrase):
+            return False, "bench_marketing", f"Bench-marketing phrase: {phrase}"
 
-    # 4. Domain mismatch check
-    # Determine candidate's target domain from primary_role
-    primary = CANDIDATE_ROLES[candidate_id]["primary_role"].lower()
-    domain_key = "developer"  # default
-    if "data engineer" in primary:
-        domain_key = "data_engineer"
-    elif "data scientist" in primary or "ml engineer" in primary:
-        domain_key = "data_scientist"
+    # 4. Domain match against the declared title (not body prose, so
+    #    "Work closely with the QA team" does not flag a developer post)
+    domain_key = _domain_key_for_role(target_role)
+    title = _extract_declared_title(text)
+    mismatch = _find_domain_mismatch(title, domain_key)
+    if mismatch:
+        return (
+            False,
+            MISMATCHED_STATUS,
+            f"Declared title '{title}' does not match the {domain_key} domain (matched: {mismatch})",
+        )
 
-    mismatches = DOMAIN_MISMATCH_INDICATORS.get(domain_key, [])
-    for mismatch in mismatches:
-        if mismatch.lower() in job_text.lower():
-            return False, "mismatched_role"
+    # 5. Candidate-specific exclusion keywords. Domain-indicator keywords are
+    #    judged on the declared role head only (same precision rule as step 4);
+    #    all other exclusion terms are scanned across the full post text.
+    domain_terms = {
+        term.lower()
+        for terms in DOMAIN_MISMATCH_INDICATORS.values()
+        for term in terms
+    }
+    role_head = _role_head(title)
+    for keyword in exclusion_keywords or []:
+        scope = role_head if keyword.lower() in domain_terms else text
+        if _contains_term(scope, keyword):
+            return False, "exclusion_keyword", f"Exclusion keyword: {keyword}"
 
-    # 5. Candidate-specific exclusion keywords
-    for kw in CANDIDATE_ROLES[candidate_id]["exclusion_keywords"]:
-        if kw.lower() in job_text.lower():
-            return False, "exclusion_keyword"
+    return True, PENDING_STATUS, "passed"
 
-    return True, "passed"
+
+def matches_strict_filter(job_text: str, candidate_id: str) -> Tuple[bool, str]:
+    """
+    Strict filtering for job postings against a registered candidate.
+    Returns (passes, reason). An unknown candidate is a typed rejection
+    ("unknown_candidate"), never an uncaught KeyError.
+    """
+    if candidate_id not in CANDIDATE_ROLES:
+        return False, "unknown_candidate"
+
+    roles = CANDIDATE_ROLES[candidate_id]
+    is_match, status, _reason = classify_post(
+        job_text,
+        roles.get("primary_role", ""),
+        roles.get("exclusion_keywords", []),
+    )
+    if is_match:
+        return True, "passed"
+    return False, status
 
 
 def validate_config() -> bool:
