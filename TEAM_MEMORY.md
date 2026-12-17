@@ -518,3 +518,32 @@
 - **Verification (2026-12-18):** `python -m py_compile` OK; `python resume_customizer.py` exit 0 (real licensed-Word conversion still passes); `python -m pytest tests -q` -> 28 passed (12 Phase 1/2 + 16 Phase 3); `test_client_config.py`, `csv_store.py`, `lock_util.py`, `linkedin_scraper.py` verifications pass; `git diff --check` clean.
 - **Manual-live items:** real Gemini/Groq/OpenRouter calls need operator `.env` keys; visual PDF-vs-DOCX fidelity + two-conversions-distinct-filenames need a real resume in `clients/` (absent — operator action); hung-Word drill on operator Word.
 - **Handoff Notes for Next Skill:** Phase 3 audited/fixed/verified. Proceed to Phase 4 (`gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`) calling `resume_customizer.customize_resume(candidate, job_description)` post-`"SEND"` gate. Reconcile docs/05 §5.3 hook ordering/candidate-dict variant at that boundary (see Phase 3.5 entry).
+
+### 2026-12-18 — document-manager-team (Phase 4.1 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `gmail_sender.py` for Phase 4, Sub-Phase 4.1 — dynamic JD keyword hook generator, attachment filename sanitizer, timestamped PDF naming, MIME message composer, SMTP transport helpers.
+- **Files Created / Modified:**
+  - Created: `gmail_sender.py` — Phase 4.1 deliverables:
+    - **JD Keyword Hook Generator:**
+      - `extract_top_jd_keywords(job_description, top_n=3)` — case-insensitive word-boundary matching against `JD_KEYWORDS` from `client_config.py`, returns up to 3 unique matches in canonical JD_KEYWORDS order.
+      - `build_jd_hook(job_description, role)` — builds 1-2 sentence hook from top keywords, falls back to role-based sentence when no keywords match.
+    - **Attachment Filename Sanitizer & Timestamped Naming:**
+      - `build_attachment_filename(candidate_name, ext=".pdf")` — transliterates accented chars (José → Jose), strips non-ASCII/forbidden chars, collapses whitespace/punctuation, appends `_Resume_<YYYYMMDD_HHMMSS>.pdf`.
+      - `build_attachment_path(candidate_name, ext)` — returns full `scratch/` path, ensures directory exists.
+    - **Email Message Composer:**
+      - `build_outreach_message(candidate_id, job_description, recruiter_email, recruiter_name="", recruiter_cc=None, pdf_path=None, source_resume_path=None, cleanup_working_docx=True)` — returns `MIMEMultipart` with:
+        - Headers: `From` (GMAIL_EMAIL), `To` (recruiter), `Cc` (candidate email + optional team lead), `Bcc` (ADMIN_BCC_EMAIL), `Subject` (`Application for <Role> - <CandidateName>`).
+        - Body: greeting with recruiter name, JD hook, candidate profile (name, experience, location, relocation, work auth, availability, phone, LinkedIn, email), sign-off.
+        - Attachment: PDF from `pdf_path` or `resume_customizer.customize_resume(candidate, job_description, source_resume_path, cleanup_working_docx=True)`, sanitized filename via `build_attachment_filename`, `Content-Disposition: attachment; filename="..."`, `Content-Type: application/pdf`.
+      - Calls `resume_customizer.customize_resume` for PDF generation (cleanup_working_docx=True by default).
+    - **SMTP Transport Helpers:**
+      - `_create_smtp_connection()` — STARTTLS (587) primary, SSL (465) fallback, credentials from env (GMAIL_EMAIL, GMAIL_APP_PASSWORD via `env_loader.load_env()`).
+      - `send_message(message, delay=True)` — sends via Gmail SMTP, 3s inter-email delay (GOV-3.1), returns Message-ID.
+    - **Verification:** `python gmail_sender.py` exit 0 — keyword extraction (0/1/3+ matches, JD_KEYWORDS order), filename sanitization (accented/forbidden chars, timestamp), message composition (headers, body, attachment), SMTP handshake dry-run.
+- **Verification (2026-12-18):**
+  - `python -m py_compile gmail_sender.py` — OK
+  - `python gmail_sender.py` — exit 0, ALL CHECKS PASSED
+  - `python -m pytest tests -q` → 28 passed (12 Phase 1/2 + 16 Phase 3)
+  - All Phase 1-3 verifications pass
+- **Handoff Notes for Next Skill:** Phase 4.1 complete. Next: Phase 4.2 — SMTP de-duplication against `email_sent_history.csv` (`has_sent_to`), `email_sent_history.csv` logging (`record_send`/`record_send_failed`), 3s delay enforcement, daily send limits (`DEFAULT_DAILY_SEND_LIMIT` + per-candidate caps), `followup_sender.py` (threaded follow-ups with `In-Reply-To`/`References`, OpenRouter pitch), `imap_reply_detector.py` (IMAP SSL 993 read-only, `SINCE` window, `replied=1`), `main.py` CLI integration with `"SEND"` gate. `gmail_sender.send_message()` ready for batch loop integration.
