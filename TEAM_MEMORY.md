@@ -479,3 +479,22 @@
   - `python resume_customizer.py` -> exit 0, ALL CHECKS PASSED (real Word: 41,261-byte PDF; mocked: mutex released on success/failure, cleanup once on fail-retry, partial removed, lock-timeout no-kill, clients bytes unchanged)
   - `python -m pytest tests -q` -> 12 passed; `test_client_config.py`, `csv_store.py`, `lock_util.py`, `linkedin_scraper.py` verifications pass
 - **Handoff Notes for Next Skill:** Phases 3.1-3.4 complete. Next: Phase 3.5 — pluggable `*_customizer.py` hook dispatch inside `gmail_sender.py` `customize_resume()` (docs/05 §5.3; `apply_customization(docx_path, candidate, job_description) -> str`; hook failure falls back to generic DOCX, then locked compile). `gmail_sender.py` not yet built. Candidate resume still needed in `clients/` for end-to-end test (operator action).
+
+### 2026-12-18 — document-manager-team (Phase 3.5 Complete / Phase 3 done)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Phase 3.5 pluggable `*_customizer.py` hook dispatcher inside `resume_customizer.py` plus `safi_customizer.py` reference template.
+- **Files Created / Modified:**
+  - Created: `safi_customizer.py` — template adapter documenting the contract `apply_customization(docx_path: str, candidate: str, job_description: str) -> str`: receives scratch working .docx + normalized candidate key + expanded JD; returns scratch .docx (dispatcher auto-compiles locked) or .pdf directly; run-level edits only, scratch-only writes, non-empty existing return, raise/invalid -> dispatcher fallback. Shipped stub raises NotImplementedError (safe: default pipeline runs until implemented); commented example shows first-run text replacement pattern.
+  - Modified: `resume_customizer.py` — added Sub-Phase 3.5 dispatcher section:
+    - `_resolve_candidate_for_customize()` — CLIENTS key / case-variant / display-name resolution, source override, unknown-without-override -> KeyError, missing override -> FileNotFoundError.
+    - `_find_customizer_hook()` — slug -> `<slug>_customizer` via `importlib.util.find_spec`/`import_module` (project root ensured on sys.path); import failure or missing callable -> warning + None.
+    - `_validate_hook_output()` — non-empty existing .docx/.pdf under scratch/ only (clients/ refused).
+    - `customize_resume(candidate, job_description, source_resume_path=None) -> str` — resolve -> prepare working DOCX -> hook (pdf returned as-is; docx compiled via `compile_docx_to_pdf`) -> on any hook error/invalid output, `[CUSTOMIZER WARN]` + pristine-copy fallback to `_run_default_pipeline()` (extract -> Gemini/Groq/OpenRouter -> run-level rewrite -> locked compile; LLM unavailable -> compile original unchanged with warning). Final compile failure raises RuntimeError. Ready for `gmail_sender.py` (Phase 4) to call directly.
+    - `run_verification()` extended with deterministic 3.5 checks (mocked LLM/converter, temporary fake hook module created+removed, clients fixture byte-snapshot).
+- **Contract deviation flagged:** task specifies `candidate: str` (normalized key) with hook invoked on the working copy before the generic pipeline, inside `resume_customizer.py`; docs/05 §5.2/§5.3 specify `candidate: dict` invoked after generic tailoring inside `gmail_sender.customize_resume()`. Implemented the task contract; template tolerates dict at runtime. Phase 4 `gmail_sender.py` may wrap/reorder per docs/05.
+- **Verification (2026-12-18):**
+  - `python -m py_compile resume_customizer.py safi_customizer.py` -> OK
+  - `python resume_customizer.py` -> exit 0, ALL CHECKS PASSED (hook invoked with correct args + .docx->locked PDF; broken hook warns + falls back; no-hook default pipeline; LLM-fail compiles original; unknown candidate KeyError; safi template stub raises safely; clients bytes unchanged)
+  - `python -m pytest tests -q` -> 12 passed; `test_client_config.py`, `csv_store.py`, `lock_util.py`, `linkedin_scraper.py` verifications pass
+- **Handoff Notes for Next Skill:** Phase 3 complete (3.1–3.5). Next: Phase 4 — `gmail_sender.py` (call `resume_customizer.customize_resume(candidate, job_description)` after the `"SEND"` gate; top-3 JD hooks, sent-only dedup, SMTP 587→465, CC/BCC, 3s delay, ledger). Decide docs/05 §5.3 ordering (generic -> hook -> compile) vs current resume_customizer hook-first dispatch, and candidate str-vs-dict for hooks. Candidate resume still needed in `clients/` for end-to-end test (operator action).

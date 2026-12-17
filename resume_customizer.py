@@ -1,5 +1,5 @@
 """
-Resume Customizer Module — Phase 3 (Sub-Phases 3.1–3.4)
+Resume Customizer Module — Phase 3 (Sub-Phases 3.1–3.5)
 Recruitment and Outreach Automation System
 
 Generic tailoring engine:
@@ -10,16 +10,20 @@ Generic tailoring engine:
   with exact node references for run-level XML rewrite (Sub-Phase 3.3)
 - Returns structured payload for LLM tailoring (Sub-Phase 3.2)
 - Compiles tailored DOCX → PDF via locked MS Word COM (Sub-Phase 3.4)
+- Dispatches optional client-specific `*_customizer.py` hooks (Sub-Phase 3.5)
 
 All file writes confined to scratch/; clients/ is never modified.
 """
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -1594,15 +1598,289 @@ def cleanup_working_files(candidate_id: str, keep_pdf: bool = False) -> None:
 
 
 # =============================================================================
+# Client-Specific Customizer Hook Dispatcher (Sub-Phase 3.5)
+# =============================================================================
+#
+# Hook contract (every `*_customizer.py`, e.g. safi_customizer.py):
+#     def apply_customization(docx_path: str, candidate: str,
+#                             job_description: str) -> str
+# Receives the working .docx copy in scratch/, the normalized candidate
+# key (CLIENTS key, e.g. "safi"), and the expanded job description.
+# Returns the path to the final tailored .docx (dispatcher auto-compiles
+# it via compile_docx_to_pdf) or an already-compiled .pdf, inside scratch/.
+# Raising or returning an invalid path makes the dispatcher fall back to
+# the default Phase 3.1-3.4 pipeline. See safi_customizer.py (template).
+
+def _is_under_scratch(path: Path) -> bool:
+    """True when `path` resolves anywhere inside scratch/ (recursive)."""
+    try:
+        _ensure_scratch_dir()
+        return path.resolve().is_relative_to(SCRATCH_DIR.resolve())
+    except (AttributeError, OSError, RuntimeError):
+        return False
+
+
+def _resolve_candidate_for_customize(
+    candidate: str,
+    source_resume_path: Optional[str],
+) -> Tuple[str, str, Path]:
+    """
+    Resolve (candidate_id, candidate_display_name, source_path).
+    Accepts a CLIENTS key ("safi"), a case-variant, or a CLIENTS display
+    name ("Safi"). Unknown candidates are allowed only with an explicit
+    source_resume_path override (e.g. tests / future Phase 4 callers).
+    """
+    raw = str(candidate or "").strip()
+    if not raw:
+        raise KeyError("Unknown candidate: '' (empty)")
+
+    clients: Dict[str, Any] = {}
+    try:
+        from client_config import CLIENTS as _CLIENTS
+
+        clients = _CLIENTS
+    except Exception:
+        clients = {}
+
+    candidate_id = raw
+    if raw in clients:
+        candidate_id = raw
+    elif raw.lower() in clients:
+        candidate_id = raw.lower()
+    else:
+        matched = False
+        for key, profile in clients.items():
+            if str(profile.get("name", "")).strip().lower() == raw.lower():
+                candidate_id = key
+                matched = True
+                break
+        if not matched:
+            slug = _sanitize_filename(raw).lower().strip("_")
+            candidate_id = slug or "candidate"
+
+    display_name = raw
+    if candidate_id in clients:
+        display_name = str(clients[candidate_id].get("name") or candidate_id)
+
+    if source_resume_path is not None and str(source_resume_path).strip():
+        source = Path(str(source_resume_path).strip())
+        if not source.exists():
+            raise FileNotFoundError(f"Source resume not found: {source}")
+        return candidate_id, display_name, source
+
+    if candidate_id not in clients:
+        raise KeyError(f"Unknown candidate: {candidate}")
+    return candidate_id, display_name, resolve_source_resume(candidate_id)
+
+
+def _hook_module_name(candidate_id: str) -> str:
+    """Map a candidate id to its hook module name: <slug>_customizer."""
+    slug = re.sub(r"[^0-9a-z_]+", "_", str(candidate_id).lower()).strip("_") or "candidate"
+    if slug[0].isdigit():
+        slug = f"c_{slug}"
+    return f"{slug}_customizer"
+
+
+def _find_customizer_hook(candidate_id: str) -> Tuple[Optional[Any], str]:
+    """
+    Discover `<candidate_slug>_customizer` via importlib.
+    Returns (module_with_callable_apply_customization, module_name) or
+    (None, module_name) when absent/unusable (caller falls back).
+    """
+    module_name = _hook_module_name(candidate_id)
+
+    # Hooks live next to resume_customizer.py (project root); make sure
+    # that directory is searchable even when imported from elsewhere.
+    root = str(Path(__file__).resolve().parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except Exception as e:
+        print(f"  [CUSTOMIZER WARN] Hook discovery failed for {module_name}: {type(e).__name__}: {e}")
+        return None, module_name
+    if spec is None or spec.origin is None:
+        return None, module_name
+
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as e:
+        print(f"  [CUSTOMIZER WARN] Hook {module_name} import failed ({type(e).__name__}: {e}); using default pipeline")
+        return None, module_name
+
+    if not callable(getattr(module, "apply_customization", None)):
+        print(f"  [CUSTOMIZER WARN] Hook {module_name} has no callable apply_customization; using default pipeline")
+        return None, module_name
+    return module, module_name
+
+
+def _validate_hook_output(raw: Any) -> Optional[Path]:
+    """
+    Validate a hook return value: non-empty path to an existing, non-empty
+    .docx/.pdf directly under scratch/ ownership rules (never clients/).
+    Returns the Path, or None when invalid (caller falls back).
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    try:
+        out = Path(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if out.suffix.lower() not in (".docx", ".pdf"):
+        return None
+    if not _is_under_scratch(out):
+        return None
+    try:
+        if not out.exists() or out.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    return out
+
+
+def _run_default_pipeline(
+    candidate_id: str,
+    candidate_name: str,
+    source_path: Path,
+    working_docx_path: Path,
+    job_description: str,
+) -> str:
+    """
+    Default Phase 3.1-3.4 pipeline on a pristine working copy:
+    extract -> LLM JSON chain -> run-level rewrite -> locked PDF compile.
+    If the LLM chain is unavailable/exhausted, the original (untailored)
+    working DOCX is compiled unchanged (non-destructive fallback).
+    Raises RuntimeError when compilation ultimately fails.
+    """
+    if not HAS_PYTHON_DOCX:
+        raise RuntimeError("python-docx not installed. Run: pip install python-docx>=1.0.0")
+
+    doc = Document(str(working_docx_path))
+    extraction = ResumeExtractionResult(
+        candidate_id=candidate_id,
+        source_path=str(source_path),
+        working_docx_path=str(working_docx_path),
+        summary=extract_summary_section(doc),
+        experience_paragraphs=extract_experience_sections(doc),
+        skills=extract_skills_section(doc),
+        raw_paragraphs=extract_all_paragraphs(doc),
+        raw_tables=extract_all_tables(doc),
+    )
+
+    target_role = ""
+    try:
+        from client_config import CANDIDATE_ROLES
+
+        target_role = CANDIDATE_ROLES.get(candidate_id, {}).get("primary_role", "")
+    except Exception:
+        target_role = ""
+
+    llm_result = tailor_resume_with_llm(
+        extraction, job_description, candidate_name, target_role
+    )
+    if llm_result:
+        pdf_path = build_tailored_pdf(candidate_id, extraction, llm_result)
+        if pdf_path is not None:
+            return str(pdf_path)
+        raise RuntimeError(
+            f"customize_resume: PDF compilation failed for candidate '{candidate_id}'"
+        )
+
+    print(
+        "  [CUSTOMIZER WARN] LLM tailoring unavailable; "
+        "compiling original resume unchanged"
+    )
+    compiled = compile_docx_to_pdf(
+        working_docx_path, _build_pdf_output_path(candidate_name)
+    )
+    return str(compiled)
+
+
+def customize_resume(
+    candidate: str,
+    job_description: str,
+    source_resume_path: Optional[str] = None,
+) -> str:
+    """
+    Orchestration entry point (Sub-Phase 3.5), ready for gmail_sender.py
+    (Phase 4): resolve -> prepare working DOCX in scratch/ -> optional
+    client hook -> default pipeline fallback -> locked PDF in scratch/.
+
+    Hook behavior: if `<candidate_slug>_customizer` exists with a callable
+    `apply_customization(docx_path, candidate, job_description)`, it runs
+    on the working copy. A returned .pdf (in scratch/) is returned as-is;
+    a returned .docx is compiled via compile_docx_to_pdf(). Any hook
+    error/invalid output logs a warning and falls back to the default
+    pipeline on a pristine working copy. Originals in clients/ are
+    never modified.
+
+    Returns:
+        str path to the tailored PDF in scratch/
+        (`<CandidateName>_Resume_<timestamp>.pdf`).
+
+    Raises:
+        KeyError: Unknown candidate with no source_resume_path override.
+        FileNotFoundError: Resolved source resume missing.
+        RuntimeError: Final PDF compilation failed after recovery.
+    """
+    job_description = job_description or ""
+    candidate_id, candidate_name, source_path = _resolve_candidate_for_customize(
+        candidate, source_resume_path
+    )
+    working_docx_path = prepare_working_docx(source_path, candidate_id)
+    print(
+        f"  [CUSTOMIZER] candidate={candidate_id} "
+        f"source={source_path} working={working_docx_path}"
+    )
+
+    hook_module, hook_name = _find_customizer_hook(candidate_id)
+    if hook_module is not None:
+        try:
+            raw_output = hook_module.apply_customization(
+                str(working_docx_path), candidate_id, job_description
+            )
+            hook_output = _validate_hook_output(raw_output)
+            if hook_output is None:
+                raise ValueError(f"hook returned invalid output: {raw_output!r}")
+            if hook_output.suffix.lower() == ".pdf":
+                print(f"  [CUSTOMIZER] Hook {hook_name} returned PDF: {hook_output}")
+                return str(hook_output)
+            print(
+                f"  [CUSTOMIZER] Hook {hook_name} returned DOCX; "
+                "compiling locked PDF..."
+            )
+            compiled_pdf = compile_docx_to_pdf(
+                hook_output, _build_pdf_output_path(candidate_name)
+            )
+            print(f"  [CUSTOMIZER] Hook {hook_name} PDF ready: {compiled_pdf}")
+            return str(compiled_pdf)
+        except Exception as e:
+            print(
+                f"  [CUSTOMIZER WARN] Hook {hook_name} failed "
+                f"({type(e).__name__}: {e}); falling back to default pipeline"
+            )
+            # Hook may have mutated the working copy before failing:
+            # restart the default pipeline from a pristine copy.
+            working_docx_path = prepare_working_docx(source_path, candidate_id)
+    else:
+        print(f"  [CUSTOMIZER] No {hook_name} hook; using default tailoring pipeline")
+
+    return _run_default_pipeline(
+        candidate_id, candidate_name, source_path, working_docx_path, job_description
+    )
+
+
+# =============================================================================
 # Verification / Self-Test
 # =============================================================================
 
 def run_verification() -> bool:
     """
-    Verification checklist for Sub-Phases 3.1 + 3.2 + 3.3 + 3.4.
+    Verification checklist for Sub-Phases 3.1 + 3.2 + 3.3 + 3.4 + 3.5.
     Tests extraction logic and LLM JSON validation without external API calls.
     """
-    print("=== Phase 3.1 + 3.2 + 3.3 + 3.4 Verification (resume_customizer) ===")
+    print("=== Phase 3.1 + 3.2 + 3.3 + 3.4 + 3.5 Verification (resume_customizer) ===")
 
     if not HAS_PYTHON_DOCX:
         print("  [SKIP] python-docx not installed; verification requires it")
@@ -2163,6 +2441,144 @@ def run_verification() -> bool:
     # clients/ original untouched throughout Phase 3.4 checks
     assert clients_fixture.read_bytes() == clients_snapshot
     clients_fixture.unlink(missing_ok=True)
+    print("  [OK] clients/ original untouched")
+
+    # ---- Phase 3.5: Pluggable *_customizer.py Hook Dispatch Tests ----
+    print("\n--- Phase 3.5: Hook Dispatcher (customize_resume) ---")
+
+    import contextlib
+    import io as _io
+
+    root_dir = Path(__file__).resolve().parent
+    _ensure_scratch_dir()
+    CLIENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # clients/ fixture: dispatch must never modify it
+    clients_fixture35 = CLIENTS_DIR / "test_35_original.docx"
+    fixture_doc = DocxDocument()
+    fixture_doc.add_heading("PROFESSIONAL SUMMARY", level=1)
+    fixture_doc.add_paragraph("Original summary for hook tests.")
+    fixture_doc.add_heading("WORK EXPERIENCE", level=1)
+    fixture_doc.save(str(clients_fixture35))
+    clients_snapshot35 = clients_fixture35.read_bytes()
+
+    created_pdfs35: list = []
+
+    orig_has35 = globals().get("_HAS_DOCX2PDF")
+    orig_mod35 = globals().get("_docs2pdf_module")
+    orig_tailor35 = globals().get("tailor_resume_with_llm")
+
+    class _FakeConverter35:
+        def __init__(self):
+            self.calls = 0
+        def convert(self, src, dst):
+            self.calls += 1
+            Path(dst).write_bytes(b"%PDF-fake-35")
+
+    fake_conv35 = _FakeConverter35()
+    globals()["_HAS_DOCX2PDF"] = True
+    globals()["_docs2pdf_module"] = fake_conv35
+
+    def _fake_tailor35(extraction, job_description, candidate_name, target_role):
+        return {
+            "rewritten_summary": "Tailored summary.",
+            "rewritten_paragraphs": ["Tailored experience."] * len(extraction.experience_paragraphs),
+            "rewritten_skills": ["Java", "Spring Boot"],
+        }
+
+    globals()["tailor_resume_with_llm"] = _fake_tailor35
+    hook_file35 = root_dir / "testhook_customizer.py"
+    try:
+        # --- Hook success: .docx return triggers locked compile ---
+        hook_file35.write_text(
+            "from pathlib import Path\n\n"
+            "def apply_customization(docx_path, candidate, job_description):\n"
+            "    marker = Path(docx_path).with_suffix('.hookmarker')\n"
+            "    marker.write_text(f'{candidate}|{job_description}')\n"
+            "    return docx_path\n",
+            encoding="utf-8",
+        )
+        sys.modules.pop("testhook_customizer", None)
+        fake_conv35.calls = 0
+        result35 = customize_resume("testhook", "Java JD text", source_resume_path=str(clients_fixture35))
+        created_pdfs35.append(Path(result35))
+        assert result35.endswith(".pdf") and _validate_pdf_output(Path(result35))
+        assert _is_path_under_dir(Path(result35), SCRATCH_DIR)
+        assert fake_conv35.calls == 1, "Hook .docx must compile exactly once"
+        markers = list(SCRATCH_DIR.glob("testhook_working_*.hookmarker"))
+        assert markers, "Hook marker not written next to working DOCX"
+        assert markers[0].read_text(encoding="utf-8") == "testhook|Java JD text"
+        for m in markers:
+            m.unlink(missing_ok=True)
+        print("  [OK] Hook invoked with (docx_path, candidate, job_description); .docx -> locked PDF")
+
+        # --- Broken hook: warning + fallback, no crash, PDF still returned ---
+        hook_file35.write_text(
+            "def apply_customization(docx_path, candidate, job_description):\n"
+            "    raise RuntimeError('hook boom')\n",
+            encoding="utf-8",
+        )
+        sys.modules.pop("testhook_customizer", None)
+        buf35 = _io.StringIO()
+        with contextlib.redirect_stdout(buf35):
+            result35 = customize_resume("testhook", "Java JD text", source_resume_path=str(clients_fixture35))
+        created_pdfs35.append(Path(result35))
+        out35 = buf35.getvalue()
+        assert "CUSTOMIZER WARN" in out35 and "testhook_customizer" in out35
+        assert _validate_pdf_output(Path(result35))
+        print("  [OK] Broken hook: warning logged, default pipeline fallback returned PDF")
+
+        # --- No hook: default Phase 3.1-3.4 pipeline (mocked LLM/converter) ---
+        assert not (root_dir / "plaincase_customizer.py").exists()
+        sys.modules.pop("plaincase_customizer", None)
+        fake_conv35.calls = 0
+        result35 = customize_resume("plaincase", "Java JD text", source_resume_path=str(clients_fixture35))
+        created_pdfs35.append(Path(result35))
+        assert result35.endswith(".pdf") and _validate_pdf_output(Path(result35))
+        assert fake_conv35.calls >= 1
+        print("  [OK] No-hook candidate runs default pipeline cleanly")
+
+        # --- LLM exhausted: non-destructive compile of original, still returns PDF ---
+        globals()["tailor_resume_with_llm"] = lambda *a, **k: None
+        buf35 = _io.StringIO()
+        with contextlib.redirect_stdout(buf35):
+            result35 = customize_resume("plaincase", "Java JD text", source_resume_path=str(clients_fixture35))
+        created_pdfs35.append(Path(result35))
+        assert "compiling original resume unchanged" in buf35.getvalue()
+        assert _validate_pdf_output(Path(result35))
+        print("  [OK] LLM-unavailable fallback compiles original unchanged (no crash)")
+
+        # --- Unknown candidate without override: clear KeyError ---
+        try:
+            customize_resume("definitely_unknown_candidate_xyz", "JD")
+            raise AssertionError("unknown candidate should raise")
+        except KeyError:
+            pass
+        print("  [OK] Unknown candidate raises clear KeyError")
+    finally:
+        globals()["_HAS_DOCX2PDF"] = orig_has35
+        globals()["_docs2pdf_module"] = orig_mod35
+        globals()["tailor_resume_with_llm"] = orig_tailor35
+        hook_file35.unlink(missing_ok=True)
+        sys.modules.pop("testhook_customizer", None)
+        sys.modules.pop("plaincase_customizer", None)
+        for pdf35 in created_pdfs35:
+            pdf35.unlink(missing_ok=True)
+
+    # --- Shipped safi template: contract present, safe-by-default stub ---
+    assert (root_dir / "safi_customizer.py").exists(), "safi_customizer.py template missing"
+    import safi_customizer as _safi_hook
+    assert callable(_safi_hook.apply_customization)
+    try:
+        _safi_hook.apply_customization("scratch/x.docx", "safi", "JD")
+        raise AssertionError("template stub should raise NotImplementedError (safe fallback)")
+    except NotImplementedError:
+        pass
+    print("  [OK] safi_customizer.py template exposes apply_customization; stub falls back safely")
+
+    # clients/ original untouched throughout Phase 3.5 checks
+    assert clients_fixture35.read_bytes() == clients_snapshot35
+    clients_fixture35.unlink(missing_ok=True)
     print("  [OK] clients/ original untouched")
 
     print()
