@@ -282,3 +282,13 @@
   - Created: `.env.example` (10 variables, locked model defaults, comments), `env_loader.py` (load/validation logic, defaults, safe summary)
   - Verified: missing required vars caught cleanly, defaults applied (`gemini-2.0-flash`, `llama-3.3-70b-versatile`, `meta-llama/llama-3.3-70b-instruct:free`), fallback warnings printed, config summary shows names only (no secrets)
 - **Handoff Notes for Next Skill:** Phase 1.2 complete. `env_loader.ensure_environment()` is the single entry point for all modules. Next: Phase 1.3 — `client_config.py` (CLIENTS/CANDIDATE_ROLES/JD_KEYWORDS), CSV auto-migration helpers, `lock_util.py` COM mutex + `taskkill` helper.
+
+### 2026-12-17 — document-manager-team (Phase 1.3 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `client_config.py` with `CLIENTS`, `CANDIDATE_ROLES`, `JD_KEYWORDS` (71 keywords), `NON_USA_INDICATORS` (14), `BENCH_PHRASES` (10), `DOMAIN_MISMATCH_INDICATORS`, validation helpers, and filtering functions (`is_usa_job`, `matches_strict_filter`).
+- **Files Created / Modified:**
+  - Created: `client_config.py` (CLIENTS with seeded test candidate 'safi', CANDIDATE_ROLES, JD_KEYWORDS 71, NON_USA_INDICATORS 14, BENCH_PHRASES 10, DOMAIN_MISMATCH_INDICATORS for 3 domains, validation helpers, `is_usa_job`, `matches_strict_filter`, resume path resolver)
+  - Created: `test_client_config.py` (verification script)
+  - Verified: All config imports cleanly, JD_KEYWORDS >= 60, helper functions work, `is_usa_job` and `matches_strict_filter` all test cases pass
+- **Handoff Notes for Next Skill:** Phase 1.3 complete. Config validated and ready. Next: Phase 1.4 — CSV auto-migration helpers for `recruiters.csv`/`email_sent_history.csv`, `lock_util.py` COM mutex + `taskkill /f /im winword.exe` helper.
