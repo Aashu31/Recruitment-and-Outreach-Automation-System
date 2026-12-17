@@ -264,3 +264,12 @@
   - Created: `README.md` (168 lines, 8 sections)
   - Modified: `TEAM_MEMORY.md` (this entry), `PROJECT_STATE.md` (README added to verified-on-disk)
 - **Handoff Notes for Next Skill:** README is the public entry point; keep it in sync with docs/03 (pins/env) and docs/10–11 (build order) on any change. Tree notes modules are built per docs/10 phases (spec-first repo: code lands Phase 1+).
+
+### 2026-12-17 — document-manager-team (Phase 1.1 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create foundational workspace setup for Phase 1, Sub-Phase 1.1: directories `clients/`, `scratch/`, `docs/`, `requirements.txt` (10 pinned packages), `.gitignore` (12 exact entries), and full verification.
+- **Files Created / Modified:**
+  - Created: `clients/`, `scratch/`, `requirements.txt`, updated `.gitignore` (12 exact entries)
+  - Verified: all 10 packages install/import, `playwright install` succeeds, Chromium launches, `.gitignore` protects all sensitive paths, Git status clean
+- **Handoff Notes for Next Skill:** Phase 1.1 complete and verified. Phase 1.2 (`client_config.py`, CSV auto-migration helpers, `lock_util.py` COM mutex + `taskkill /f /im winword.exe` helper) can begin. `docs/` already exists with full spec suite.

@@ -10,5 +10,10 @@ scratch/
 recruiters.csv
 email_sent_history.csv
 
-# Python caches
+# Standard Python/Windows ignore entries
 __pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+Thumbs.db

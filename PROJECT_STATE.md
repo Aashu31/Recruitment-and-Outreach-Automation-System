@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | PRD complete; implementation not started |
+| Current Phase | Phase 1.1 complete; Phase 1.2 (`client_config.py`, CSV helpers, `lock_util.py`) in progress |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -28,6 +28,8 @@ Project root was empty before this turn. Created this turn:
 | `docs/10_Implementation_Plan.md` | Created — v1.0 build plan (§1 dependency-first strategy + gates G1–G5/G-Live, §2 Phases 1–5 roadmap, §3 Mermaid dependency graph/critical path, §4 12h sprint table + R-0→R-2 rollout, §5 risk/contingency table, §6 client onboarding playbook) |
 | `docs/11_Task_Breakdown.md` | Created — v1.0 task list (§1 conventions P0/P1/P2 + `[ ]`/`[x]`, §2 Phase 1 T-1.1…1.5, §3 Phase 2 T-2.1…2.5, §4 Phase 3 T-3.1…3.5, §5 Phase 4 T-4.1…4.4, §6 Phase 5 T-5.1…5.3, §7 sign-off T-6.1…6.2; 24 tasks, each Priority/Target Files/Steps/Acceptance) |
 | `README.md` | Created — root entry point (overview, 7 capabilities table, Mermaid sequence, repo tree, setup with exact pins/`.env`, daily workflows, candidate+hook guide, safety notes) |
+| `requirements.txt` | Created — 10 pinned packages per blueprint; `playwright install` verified |
+| `.gitignore` | Updated — 12 exact entries (secrets, PII, CSVs, Python/Windows caches) |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
