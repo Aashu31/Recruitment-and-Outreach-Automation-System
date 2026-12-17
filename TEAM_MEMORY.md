@@ -462,3 +462,20 @@
       - All Phase 1/2 module verifications pass
       - Comprehensive audit script → all checks pass
 - **Handoff Notes for Next Skill:** Phase 3.1 + 3.2 complete. Begin Phase 3.3 (run-level DOCX XML style preservation: font name/size, bold/italic/underline, colors, paragraph styles, alignment, continuous section boundaries, spacing cleanup). Use `ExtractedSection.run_map` and `paragraph_indices` for precise run-level text replacement. `lock_util.word_com_lock` guards `docx2pdf` compilation. Candidate resume file still needed in `clients/` for end-to-end test (operator action).
+
+### 2026-12-18 — document-manager-team (Phases 3.3 + 3.4 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Phase 3.3 run-level style-preserving DOCX rewrite and Phase 3.4 locked MS Word COM PDF compilation inside `resume_customizer.py` (3.3 code was in the working tree from the prior turn; 3.4 hardened/completed and verified this turn).
+- **Files Created / Modified:**
+  - Modified: `resume_customizer.py`
+    - **3.3:** `apply_llm_rewrite_to_docx()` + helpers (`_distribute_text_across_runs`, `_rewrite_summary_section`, `_rewrite_experience_paragraphs`, `_rewrite_skills_section`, `_cleanup_spacing_and_formatting`) — puts new text in the first run (preserving font/bold/italic/underline/color/style/alignment), clears extra runs/paragraphs, bounds-checked (no IndexError on count mismatch), tables/cells rewritten via `table_cell_refs`.
+    - **3.4:** `build_pdf_output_path()` (public; `_build_pdf_output_path` kept) -> `scratch/<SanitizedCandidateName>_Resume_<YYYYMMDD_HHMMSS>.pdf`, non-colliding via existence suffix, `scratch/` ensured via `mkdir(parents=True, exist_ok=True)`, non-ASCII/unsafe chars stripped via `_sanitize_filename`.
+    - `compile_docx_to_pdf(docx_path, pdf_path, lock_timeout=60.0)` — lazy/cached `docx2pdf` import (module import never crashes without Word/`docx2pdf`); pre-flight `FileNotFoundError` (missing/empty DOCX) and `ValueError` (non-.pdf or not directly in `scratch/`; `clients/` never written) before any lock; `docx2pdf.convert(str(docx), str(pdf))` inside `lock_util.word_com_lock()` (finally-release); output validated (exists, size > 0) with duration+size logged; on COM failure exactly one `lock_util.cleanup_hung_word()` recovery (GOV-6.2 window (b), safe when Word already closed) + one retry; partial PDF removed on total failure; `LockTimeoutError` -> diagnostic `RuntimeError` with NO kill/retry (never kill another holder's Word).
+    - `build_tailored_pdf(candidate_id, extraction, llm_result, cleanup_working_docx=False)` — empty/incomplete LLM payload returns `None` before compiling; optional `cleanup_intermediate_docx()` (scratch-only .docx removal, PDF kept, clients/ refused).
+    - `run_verification()` extended (3.3 formatting-preservation + 3.4 path/validation, guarded real licensed-Word conversion, mocked fail-once/always-fail/lock-timeout/output-guard/clients-untouched checks).
+- **Verification (2026-12-18):**
+  - `python -m py_compile resume_customizer.py lock_util.py` -> OK
+  - `python resume_customizer.py` -> exit 0, ALL CHECKS PASSED (real Word: 41,261-byte PDF; mocked: mutex released on success/failure, cleanup once on fail-retry, partial removed, lock-timeout no-kill, clients bytes unchanged)
+  - `python -m pytest tests -q` -> 12 passed; `test_client_config.py`, `csv_store.py`, `lock_util.py`, `linkedin_scraper.py` verifications pass
+- **Handoff Notes for Next Skill:** Phases 3.1-3.4 complete. Next: Phase 3.5 — pluggable `*_customizer.py` hook dispatch inside `gmail_sender.py` `customize_resume()` (docs/05 §5.3; `apply_customization(docx_path, candidate, job_description) -> str`; hook failure falls back to generic DOCX, then locked compile). `gmail_sender.py` not yet built. Candidate resume still needed in `clients/` for end-to-end test (operator action).
