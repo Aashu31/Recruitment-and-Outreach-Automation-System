@@ -15,6 +15,7 @@ All file writes confined to scratch/; clients/ is never modified.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 # Third-party imports (guarded for environments where not installed)
+try:
+    import requests
+    HAS_REQUESTS = True
+except ImportError:
+    HAS_REQUESTS = False
+    requests = None  # type: ignore
+
 try:
     from docx import Document
     from docx.document import Document as DocumentType
@@ -123,6 +131,79 @@ ALL_BOUNDARIES = SUMMARY_HEADINGS | EXPERIENCE_HEADINGS | SKILLS_HEADINGS | SECT
 # Filename sanitization for PDF output (TRD §4.5)
 _NON_ASCII_PATTERN = re.compile(r"[^\x00-\x7F]")
 _FILENAME_SAFE_PATTERN = re.compile(r"[^A-Za-z0-9._-]")
+
+# =============================================================================
+# LLM Provider Configuration (Sub-Phase 3.2) — exact blueprint values
+# =============================================================================
+
+# Provider chain order: primary -> fallback1 -> fallback2
+LLM_PROVIDERS = [
+    {
+        "name": "gemini",
+        "api_key_env": "GEMINI_API_KEY",
+        "model_env": "GEMINI_MODEL",
+        "default_model": "gemini-2.0-flash",
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        "headers_fn": lambda api_key: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        "payload_fn": lambda prompt, model: {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.2,
+                "topP": 0.8,
+                "topK": 40,
+                "maxOutputTokens": 8192,
+            },
+        },
+        "response_parser": lambda resp: resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", ""),
+    },
+    {
+        "name": "groq",
+        "api_key_env": "GROQ_API_KEY",
+        "model_env": "GROQ_MODEL",
+        "default_model": "llama-3.3-70b-versatile",
+        "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+        "headers_fn": lambda api_key: {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        "payload_fn": lambda prompt, model: {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+            "max_tokens": 8192,
+        },
+        "response_parser": lambda resp: resp.json().get("choices", [{}])[0].get("message", {}).get("content", ""),
+    },
+    {
+        "name": "openrouter",
+        "api_key_env": "OPENROUTER_API_KEY",
+        "model_env": "OPENROUTER_MODEL",
+        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "headers_fn": lambda api_key: {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/Aashu31/Recruitment-and-Outreach-Automation-System",
+            "X-Title": "Recruitment-Outreach-Automation",
+        },
+        "payload_fn": lambda prompt, model: {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+            "max_tokens": 8192,
+        },
+        "response_parser": lambda resp: resp.json().get("choices", [{}])[0].get("message", {}).get("content", ""),
+    },
+]
+
+# Request timeout (seconds) — per TRD F-4
+LLM_REQUEST_TIMEOUT = 60
+
+# JSON schema for validation (docs/05 §4.2)
+REQUIRED_JSON_KEYS = {"rewritten_summary", "rewritten_paragraphs", "rewritten_skills"}
 
 
 # =============================================================================
@@ -752,9 +833,257 @@ def build_tailoring_prompt(
         "3. rewritten_skills: reorder/emphasize skills toward the JD. Match the original layout shape",
         "   (same number of entries). Do not invent skills the candidate does not have.",
         "4. No markdown, no prose, no extra keys. Pure JSON only.",
+        "",
+        "TRUTHFULNESS CONSTRAINTS (VIOLATION = REJECTION):",
+        "- Do NOT fabricate employers, roles, degrees, certifications, or dates.",
+        "- Do NOT claim experience with technologies not present in the original resume.",
+        "- Preserve all historical facts: employer names, job titles, employment dates, project scope.",
+        "- JD keywords are woven only where truthful and contextually applicable (~2-3 mentions per project).",
+        "- If a JD keyword does not match the candidate's actual experience, OMIT it rather than invent.",
     ])
 
     return "\n".join(prompt_parts)
+
+
+# =============================================================================
+# LLM Client — Fallback Chain & JSON Validation (Sub-Phase 3.2)
+# =============================================================================
+
+class LLMValidationError(Exception):
+    """Raised when LLM response fails JSON schema validation."""
+    pass
+
+
+class LLMProviderError(Exception):
+    """Raised when a provider fails (network, HTTP error, rate limit, etc.)."""
+    pass
+
+
+def _load_env_var(key: str, default: Optional[str] = None) -> Optional[str]:
+    """Load environment variable with optional default. Never logs values."""
+    value = os.getenv(key)
+    if value is not None and value.strip():
+        return value.strip()
+    return default
+
+
+def _get_provider_config(provider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Resolve provider config from environment; returns None if API key missing."""
+    api_key = _load_env_var(provider["api_key_env"])
+    if not api_key:
+        return None
+    model = _load_env_var(provider["model_env"], provider["default_model"])
+    return {
+        "name": provider["name"],
+        "api_key": api_key,
+        "model": model,
+        "endpoint": provider["endpoint"].format(model=model),
+        "headers": provider["headers_fn"](api_key),
+        "payload_fn": provider["payload_fn"],
+        "response_parser": provider["response_parser"],
+    }
+
+
+def _strip_markdown_fences(text: str) -> str:
+    """
+    Strip markdown code fences (```json ... ``` or ``` ... ```) from LLM output.
+    Returns the inner content or original text if no fences found.
+    """
+    text = text.strip()
+    # Match ```json ... ``` or ``` ... ```
+    fence_pattern = re.compile(r"^```(?:json)?\s*\n(.*?)\n```$", re.DOTALL | re.IGNORECASE)
+    match = fence_pattern.match(text)
+    if match:
+        return match.group(1).strip()
+    # Also handle case where there's just ``` at start/end without newline
+    if text.startswith("```") and text.endswith("```"):
+        inner = text[3:-3].strip()
+        if inner.startswith("json"):
+            inner = inner[4:].strip()
+        return inner
+    return text
+
+
+def _validate_llm_response(
+    response_text: str,
+    expected_paragraph_count: int,
+) -> Dict[str, Any]:
+    """
+    Validate LLM JSON response against the exact schema (docs/05 §4.2, V-1...V-6).
+    Returns parsed dict if valid, raises LLMValidationError with details otherwise.
+    """
+    # V-1: Strict JSON parse
+    try:
+        parsed = json.loads(response_text)
+    except json.JSONDecodeError as e:
+        raise LLMValidationError(f"V-1: Invalid JSON - {e}")
+
+    # V-2: Exact key set (no missing, no extras)
+    if set(parsed.keys()) != REQUIRED_JSON_KEYS:
+        missing = REQUIRED_JSON_KEYS - set(parsed.keys())
+        extra = set(parsed.keys()) - REQUIRED_JSON_KEYS
+        raise LLMValidationError(
+            f"V-2: Key mismatch - missing: {sorted(missing)}, extra: {sorted(extra)}"
+        )
+
+    # V-3: rewritten_summary is non-empty string
+    summary = parsed.get("rewritten_summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise LLMValidationError("V-3: rewritten_summary must be a non-empty string")
+
+    # V-4: rewritten_paragraphs is list of non-empty strings with correct count
+    paragraphs = parsed.get("rewritten_paragraphs")
+    if not isinstance(paragraphs, list):
+        raise LLMValidationError("V-4: rewritten_paragraphs must be a list")
+    if len(paragraphs) != expected_paragraph_count:
+        raise LLMValidationError(
+            f"V-4: Paragraph count mismatch - expected {expected_paragraph_count}, got {len(paragraphs)}"
+        )
+    for i, p in enumerate(paragraphs):
+        if not isinstance(p, str) or not p.strip():
+            raise LLMValidationError(f"V-4: Paragraph {i} must be a non-empty string")
+
+    # V-5: rewritten_skills is non-empty list
+    skills = parsed.get("rewritten_skills")
+    if not isinstance(skills, list) or len(skills) == 0:
+        raise LLMValidationError("V-5: rewritten_skills must be a non-empty list")
+    for i, s in enumerate(skills):
+        if not isinstance(s, str) or not s.strip():
+            raise LLMValidationError(f"V-5: Skill entry {i} must be a non-empty string")
+
+    # V-6: No placeholder/whitespace-only entries
+    all_text = summary + " " + " ".join(paragraphs) + " " + " ".join(skills)
+    placeholder_markers = {"todo", "tbd", "placeholder", "xxx", "..."}
+    if any(marker in all_text.lower() for marker in placeholder_markers):
+        raise LLMValidationError("V-6: Response contains placeholder markers")
+
+    return {
+        "rewritten_summary": summary.strip(),
+        "rewritten_paragraphs": [p.strip() for p in paragraphs],
+        "rewritten_skills": [s.strip() for s in skills],
+    }
+
+
+def _call_provider(provider_config: Dict[str, Any], prompt: str) -> str:
+    """
+    Make a single provider API call.
+    Returns raw response text on success.
+    Raises LLMProviderError on any failure (network, HTTP error, timeout, parse error).
+    """
+    if not HAS_REQUESTS:
+        raise LLMProviderError("requests library not installed")
+
+    payload = provider_config["payload_fn"](prompt, provider_config["model"])
+    headers = provider_config["headers"]
+
+    try:
+        resp = requests.post(
+            provider_config["endpoint"],
+            json=payload,
+            headers=headers,
+            timeout=LLM_REQUEST_TIMEOUT,
+        )
+    except requests.Timeout:
+        raise LLMProviderError(f"{provider_config['name']}: Request timeout ({LLM_REQUEST_TIMEOUT}s)")
+    except requests.RequestException as e:
+        raise LLMProviderError(f"{provider_config['name']}: Network error - {e}")
+
+    # HTTP error / rate limit
+    if resp.status_code >= 400:
+        raise LLMProviderError(
+            f"{provider_config['name']}: HTTP {resp.status_code} - {resp.text[:200]}"
+        )
+
+    # Parse response
+    try:
+        text = provider_config["response_parser"](resp)
+    except (KeyError, IndexError, AttributeError) as e:
+        raise LLMProviderError(f"{provider_config['name']}: Response parse error - {e}")
+
+    if not text or not text.strip():
+        raise LLMProviderError(f"{provider_config['name']}: Empty response")
+
+    return text.strip()
+
+
+def call_llm_with_fallback(
+    prompt: str,
+    expected_paragraph_count: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    Call LLM providers in fallback order (Gemini -> Groq -> OpenRouter).
+    Returns validated dict on success, None if all providers exhausted.
+    Never logs API keys or full prompts/responses.
+    """
+    if not HAS_REQUESTS:
+        print("  [LLM ERROR] requests library not installed")
+        return None
+
+    # Build provider configs from environment
+    provider_configs = []
+    for provider in LLM_PROVIDERS:
+        config = _get_provider_config(provider)
+        if config:
+            provider_configs.append(config)
+
+    if not provider_configs:
+        print("  [LLM ERROR] No LLM providers configured (missing API keys in .env)")
+        return None
+
+    for config in provider_configs:
+        provider_name = config["name"]
+        print(f"  [LLM] Attempting provider: {provider_name} (model: {config['model']})")
+
+        # Call provider
+        try:
+            raw_response = _call_provider(config, prompt)
+        except LLMProviderError as e:
+            print(f"  [LLM] {provider_name} failed: {e}")
+            continue
+
+        # Strip markdown fences if present
+        cleaned_response = _strip_markdown_fences(raw_response)
+
+        # Validate JSON schema
+        try:
+            validated = _validate_llm_response(cleaned_response, expected_paragraph_count)
+            print(f"  [LLM] {provider_name} succeeded (validated)")
+            return validated
+        except LLMValidationError as e:
+            print(f"  [LLM] {provider_name} validation failed: {e}")
+            continue
+
+    print("  [LLM ERROR] All providers exhausted")
+    return None
+
+
+def tailor_resume_with_llm(
+    extraction: ResumeExtractionResult,
+    job_description: str,
+    candidate_name: str,
+    target_role: str,
+) -> Optional[Dict[str, Any]]:
+    """
+    Main entry point for Sub-Phase 3.2: build prompt, call LLM fallback chain,
+    return validated rewrite dict or None on total failure.
+    """
+    # Build prompt
+    prompt = build_tailoring_prompt(extraction, job_description, candidate_name, target_role)
+    expected_count = len(extraction.experience_paragraphs)
+
+    print(f"  [LLM] Starting tailoring for {candidate_name} / {target_role}")
+    print(f"  [LLM] Expected project paragraphs: {expected_count}")
+
+    # Call fallback chain
+    result = call_llm_with_fallback(prompt, expected_count)
+
+    if result:
+        print(f"  [LLM] Tailoring complete: summary={len(result['rewritten_summary'])} chars, "
+              f"paragraphs={len(result['rewritten_paragraphs'])}, skills={len(result['rewritten_skills'])}")
+    else:
+        print("  [LLM] Tailoring failed - all providers exhausted")
+
+    return result
 
 
 # =============================================================================
@@ -763,14 +1092,17 @@ def build_tailoring_prompt(
 
 def run_verification() -> bool:
     """
-    Verification checklist for Sub-Phase 3.1.
-    Tests with a mock DOCX to validate extraction logic without external files.
+    Verification checklist for Sub-Phase 3.1 + 3.2.
+    Tests extraction logic and LLM JSON validation without external API calls.
     """
-    print("=== Phase 3.1 Verification (resume_customizer) ===")
+    print("=== Phase 3.1 + 3.2 Verification (resume_customizer) ===")
 
     if not HAS_PYTHON_DOCX:
         print("  [SKIP] python-docx not installed; verification requires it")
         return True
+
+    # ---- Phase 3.1: Extraction Tests ----
+    print("\n--- Phase 3.1: Section Extraction ---")
 
     # Create a test DOCX in memory
     from docx import Document as DocxDocument
@@ -815,7 +1147,6 @@ def run_verification() -> bool:
 
     try:
         # Test extraction by directly using the Document object
-        # (We'll simulate the extraction by loading the saved file)
         doc = DocxDocument(str(test_path))
 
         summary = extract_summary_section(doc)
@@ -844,7 +1175,6 @@ def run_verification() -> bool:
         assert len(raw_tables) == 1
         assert raw_tables[0][0][0] == "Languages"
 
-        # Test source resolution (will fail without actual client config, but we test the logic)
         print("  [OK] Section extraction logic verified")
 
     finally:
@@ -867,6 +1197,129 @@ def run_verification() -> bool:
     assert _normalize_heading("  Work Experience:  ") == "work experience"
     assert _normalize_heading("Technical Skills...") == "technical skills"
     print("  [OK] Heading normalization verified")
+
+    # ---- Phase 3.2: LLM JSON Validation & Prompt Tests ----
+    print("\n--- Phase 3.2: LLM Validation & Prompt ---")
+
+    # Test markdown fence stripping
+    test_cases = [
+        ('```json\n{"a":1}\n```', '{"a":1}'),
+        ('```\n{"a":1}\n```', '{"a":1}'),
+        ('```json\n{"rewritten_summary":"x","rewritten_paragraphs":["y"],"rewritten_skills":["z"]}\n```',
+         '{"rewritten_summary":"x","rewritten_paragraphs":["y"],"rewritten_skills":["z"]}'),
+        ('{"a":1}', '{"a":1}'),  # No fences
+        ('  ```json\n{"a":1}\n```  ', '{"a":1}'),  # Whitespace around
+    ]
+    for inp, expected in test_cases:
+        assert _strip_markdown_fences(inp) == expected, f"Failed for {inp!r}"
+    print("  [OK] Markdown fence stripping verified")
+
+    # Test JSON validation V-1..V-6
+    valid_json = {
+        "rewritten_summary": "Senior Java developer with Spring Boot expertise.",
+        "rewritten_paragraphs": [
+            "TechCorp | Senior Java Developer | 2020-Present. Designed microservices with Spring Boot and Kubernetes.",
+            "DataSystems | Java Developer | 2015-2020. Built REST APIs with Spring MVC.",
+        ],
+        "rewritten_skills": ["Java", "Spring Boot", "Kubernetes", "AWS"],
+    }
+    validated = _validate_llm_response(json.dumps(valid_json), expected_paragraph_count=2)
+    assert validated["rewritten_summary"] == valid_json["rewritten_summary"]
+    assert len(validated["rewritten_paragraphs"]) == 2
+    print("  [OK] V-1..V-6 validation passes for valid input")
+
+    # V-1: Invalid JSON
+    try:
+        _validate_llm_response('{"invalid":', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-1" in str(e)
+    print("  [OK] V-1 catches invalid JSON")
+
+    # V-2: Missing keys
+    try:
+        _validate_llm_response('{"rewritten_summary":"x"}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-2" in str(e)
+    print("  [OK] V-2 catches missing keys")
+
+    # V-2: Extra keys
+    try:
+        _validate_llm_response('{"rewritten_summary":"x","rewritten_paragraphs":["y"],"rewritten_skills":["z"],"extra":1}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-2" in str(e)
+    print("  [OK] V-2 catches extra keys")
+
+    # V-3: Empty summary
+    try:
+        _validate_llm_response('{"rewritten_summary":"","rewritten_paragraphs":["y"],"rewritten_skills":["z"]}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-3" in str(e)
+    print("  [OK] V-3 catches empty summary")
+
+    # V-4: Paragraph count mismatch
+    try:
+        _validate_llm_response('{"rewritten_summary":"x","rewritten_paragraphs":["y"],"rewritten_skills":["z"]}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-4" in str(e)
+    print("  [OK] V-4 catches paragraph count mismatch")
+
+    # V-4: Empty paragraph
+    try:
+        _validate_llm_response('{"rewritten_summary":"x","rewritten_paragraphs":["y",""],"rewritten_skills":["z"]}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-4" in str(e)
+    print("  [OK] V-4 catches empty paragraph")
+
+    # V-5: Empty skills
+    try:
+        _validate_llm_response('{"rewritten_summary":"x","rewritten_paragraphs":["y","y"],"rewritten_skills":[]}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-5" in str(e)
+    print("  [OK] V-5 catches empty skills")
+
+    # V-6: Placeholder markers
+    try:
+        _validate_llm_response('{"rewritten_summary":"TODO: write summary","rewritten_paragraphs":["y","y"],"rewritten_skills":["z"]}', 2)
+        assert False, "Should have raised"
+    except LLMValidationError as e:
+        assert "V-6" in str(e)
+    print("  [OK] V-6 catches placeholder markers")
+
+    # Test provider config loading (no API keys set in test env)
+    configs = []
+    for provider in LLM_PROVIDERS:
+        config = _get_provider_config(provider)
+        if config:
+            configs.append(config)
+    print(f"  [OK] Provider config loading works (found {len(configs)} configured providers)")
+
+    # Test prompt building with truthfulness constraints
+    from client_config import CLIENTS
+    extraction = ResumeExtractionResult(
+        candidate_id="safi",
+        source_path="clients/safi_resume.docx",
+        working_docx_path="scratch/safi_working.docx",
+        summary=ExtractedSection("Senior Java developer.", [0], {0: [0]}),
+        experience_paragraphs=[
+            ExtractedSection("TechCorp | Senior Java Developer | 2020-Present. Spring Boot microservices.", [1], {1: [0]}),
+        ],
+        skills=ExtractedSection("Java, Spring Boot", [2], {2: [0]}),
+        raw_paragraphs=[],
+        raw_tables=[],
+    )
+    prompt = build_tailoring_prompt(extraction, "Java Spring Boot Kubernetes", "Safi", "Java Full Stack Developer")
+    assert "TRUTHFULNESS CONSTRAINTS" in prompt
+    assert "Do NOT fabricate" in prompt
+    assert "Preserve all historical facts" in prompt
+    assert "rewritten_paragraphs" in prompt
+    print("  [OK] Prompt includes truthfulness constraints and schema")
 
     print()
     print("=== ALL VERIFICATION CHECKS PASSED ===")

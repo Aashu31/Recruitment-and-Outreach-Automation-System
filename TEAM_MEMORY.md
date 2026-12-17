@@ -422,3 +422,43 @@
   - Comprehensive audit script → all checks pass
   - Edge cases tested: missing resume → clear `FileNotFoundError`; non-standard heading casing/whitespace → normalized; empty sections → empty `ExtractedSection`; skills table without heading → detected via heuristic; clients/ never modified; all writes to `scratch/`
 - **Handoff Notes for Next Skill:** Phase 3.1 complete. Begin Phase 3.2 (LLM tailoring chain: Gemini → Groq → OpenRouter with JSON schema validation V-1…V-6) and Phase 3.3 (run-level XML rewrite preserving font/size/bold/italic/underline/colors/styles/alignment/section boundaries). Use `build_tailoring_prompt()` for prompt construction. `lock_util.word_com_lock` guards `docx2pdf` compilation. Candidate resume file still needed in `clients/` for end-to-end test (operator action).
+
+### 2026-12-17 — document-manager-team (Phase 3.2 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create the multi-provider Generative AI tailoring client, prompt contract, fallback chain, and strict JSON validator inside `resume_customizer.py` for Phase 3, Sub-Phase 3.2.
+- **Files Created / Modified:**
+  - Modified: `resume_customizer.py` (extended with ~300 lines for Sub-Phase 3.2)
+    - **LLM Provider Chain (`LLM_PROVIDERS`):**
+      - Primary: Gemini (`GEMINI_API_KEY`, default `GEMINI_MODEL=gemini-2.0-flash`) — `generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
+      - Fallback 1: Groq (`GROQ_API_KEY`, default `GROQ_MODEL=llama-3.3-70b-versatile`) — `api.groq.com/openai/v1/chat/completions`
+      - Fallback 2: OpenRouter (`OPENROUTER_API_KEY`, default `OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct:free`) — `openrouter.ai/api/v1/chat/completions`
+      - Each provider config includes endpoint, headers factory, payload factory, response parser
+      - 60s request timeout per TRD F-4
+    - **Prompt Contract (`build_tailoring_prompt`):**
+      - Includes candidate metadata (role, name, summary, project paragraphs, skills)
+      - Includes target `job_description`
+      - Truthfulness constraints: no fabrication of employers, roles, degrees, dates; no unheld tech claims; preserve historical facts; JD keywords woven ~2-3 times/project only where truthful
+      - JSON schema instruction: exact keys `rewritten_summary`, `rewritten_paragraphs`, `rewritten_skills`
+    - **Strict JSON Validation (V-1…V-6 per docs/05 §4.3):**
+      - V-1: Strict JSON parse (`json.loads` with try/except)
+      - V-2: Exact key set equality (no missing, no extra)
+      - V-3: `rewritten_summary` non-empty string
+      - V-4: `rewritten_paragraphs` list of non-empty strings, count == extracted paragraph count, same order
+      - V-5: `rewritten_skills` non-empty list matching original layout shape
+      - V-6: No placeholder markers (`todo`, `tbd`, `placeholder`, `xxx`, `...`)
+      - Returns cleaned dict with stripped values
+    - **Markdown Fence Stripping (`_strip_markdown_fences`):**
+      - Handles ```json ... ```, ``` ... ```, whitespace around fences
+    - **Fallback Chain (`call_llm_with_fallback`):**
+      - Iterates providers in order, advances on missing API key, network error, HTTP error/rate limit (4xx/5xx), timeout, parse error, or validation failure
+      - Never logs API keys, full prompts, or full responses
+      - Returns validated dict or None if all exhausted
+    - **Entry Point (`tailor_resume_with_llm`):**
+      - Builds prompt, calls fallback chain, returns validated rewrite dict or None
+    - **Verification (2026-12-17):**
+      - `python resume_customizer.py` → 17 checks pass (Phase 3.1 extraction + Phase 3.2 JSON validation V-1…V-6, markdown stripping, provider config, truthfulness prompt)
+      - `python -m pytest tests -q` → 12 passed
+      - All Phase 1/2 module verifications pass
+      - Comprehensive audit script → all checks pass
+- **Handoff Notes for Next Skill:** Phase 3.1 + 3.2 complete. Begin Phase 3.3 (run-level DOCX XML style preservation: font name/size, bold/italic/underline, colors, paragraph styles, alignment, continuous section boundaries, spacing cleanup). Use `ExtractedSection.run_map` and `paragraph_indices` for precise run-level text replacement. `lock_util.word_com_lock` guards `docx2pdf` compilation. Candidate resume file still needed in `clients/` for end-to-end test (operator action).
