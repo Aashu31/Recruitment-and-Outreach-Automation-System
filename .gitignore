@@ -1,0 +1,14 @@
+# Secrets & credentials (docs/06 §2.2 — never commit)
+.env
+session.json
+
+# Candidate PII & tailored working files
+clients/
+scratch/
+
+# Flat-DB state (system of record, local-only)
+recruiters.csv
+email_sent_history.csv
+
+# Python caches
+__pycache__/
