@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 2.1 complete (`linkedin_login.py` headful login, session.json, headless validation); Phase 2.2 (`linkedin_scraper.py`) next |
+| Current Phase | Phase 2.2 complete (`linkedin_scraper.py` headless scrape, query, scroll, extraction); Phase 2.3 (clipboard URL interceptor) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -37,6 +37,7 @@ Project root was empty before this turn. Created this turn:
 | `csv_store.py` | Created — canonical schemas (7-col recruiters.csv, 12-col email_sent_history.csv), auto-migration, read/append/update/de-dup helpers, UTF-8/newline-safe I/O |
 | `lock_util.py` | Created — COM mutex (WordCOMLock, word_com_lock), hung Word cleanup (cleanup_hung_word), thread-safe lock, Windows guard, usage example |
 | `linkedin_login.py` | Created — headful Playwright login (Option 2), .env pre-fill, manual fallback, 2FA/CAPTCHA wait, global nav detection, session.json persistence, headless validation helper |
+| `linkedin_scraper.py` | Created — authenticated headless context from session.json, query builder exact syntax, 6-pass scroll + See more, post card extraction, strict filters |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
@@ -87,3 +88,9 @@ No source modules exist yet. The following are **specified contracts** from `doc
 16. Ship docs/09 logging fields + D-1…D-7 audits in implementation from day one; gate every Test→Live switch on the §5 checkbox procedure + PRD §9 (internal test address is the only live QA recipient — never a recruiter).
 17. BUILD ORDER (docs/10 supersedes ordering detail above): execute P1→P5 strictly with G1–G5 drills as stop/go gates; 12h sprint allocation P1 1.5h/P2 3.5h/P3 3h/P4 2.5h/P5 1.5h; no Live send before G-Live (R-0→R-1→R-2 rollout).
 18. EXECUTE via docs/11 checkboxes T-1.1→T-6.2 in ID order (flip `[x]` only on observed acceptance criteria); T-3.5 proves hook-free generic path before any hook; sign-off = T-6.1 dry run + T-6.2 D-audits/.gitignore/PRD §9 evidence to Admin.
+
+## Testing-Team Audit — 2026-12-17 (fixes applied, verified)
+
+- **Verified:** `pytest tests -q` → 12 passed (`tests/test_audit_regressions.py`); `python test_client_config.py` exit 0; `python csv_store.py` + `python lock_util.py` built-in verifications pass; `env_loader.py` fails names-only without `.env` (expected); `client_config.py` validation correctly reports missing candidate resume (`clients/` is empty — operator action, not a code bug).
+- **Fixed:** USA filter rejected Indianapolis / lowercase `dallas, tx` and accepted `Java OR Python` (word-boundary + case-insensitive cities + comma-state only); domain mismatch was whole-text (title-scoped now); unknown candidate crashed with `KeyError` (now `(False, "unknown_candidate")`); duplicate `GraphQL` in `JD_KEYWORDS` (70 unique, supersedes "71" above); CSV migration corrupted columns after duplicate headers (raw-index map + extra columns preserved); junk `followup_count` cells crashed 3 functions (`_to_int`); `get_pending_recruiters(candidate_id)` ignored its argument; `mark_replied` could mark `failed` rows; `record_send` allowed duplicate sent rows (now guarded); CSV formula injection escaped; COM lock release could unlink a successor's lock (owner tokens) and crashed holders left stale locks forever (600s reclaim); `lock_util`/`csv_store` verifications killed real Word processes / deleted real CSVs (now mocked/temp-isolated); `linkedin_login` crashed at import without playwright and accepted pre-login cookies as valid sessions (lazy import + `li_at` required); `test_client_config.py` always exited 0 (now exits 1 on failure). Real CSVs reset to canonical header-only (verification fixture rows removed).
+- **Not yet on disk:** Phase 2.2+ modules (`linkedin_scraper.py`, `main.py`, senders, customizers, `analytics.py`) remain to be built per docs/10–11.

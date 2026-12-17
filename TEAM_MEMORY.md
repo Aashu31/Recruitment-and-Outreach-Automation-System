@@ -319,3 +319,26 @@
   - Created: `linkedin_login.py` (headful login flow, pre-fill from `.env`, manual entry fallback, 2FA/CAPTCHA wait, global nav detection via `nav.global-nav`, `session.json` storage state, `is_session_valid`/`load_session_state`/`clear_session`/`setup_linkedin_session_headless` helpers, CLI entry point for Option 2)
   - Verified: Module imports cleanly, all function signatures correct, headful launch structure ready, global nav detection (`nav.global-nav`), session persistence, no credential leakage, headless validation helper
 - **Handoff Notes for Next Skill:** Phase 2.1 complete. `linkedin_login.py` ready for `main.py` Option 2 integration. Next: Phase 2.2 — `linkedin_scraper.py` (query builder, 6-pass scroll, clipboard URL interceptor, email extraction, strict filters).
+
+### 2026-12-17 — testing-team (audit & fixes, `test this`)
+
+- **Skill / Agent:** `testing-team`
+- **User Request Handled:** Audit current project on disk for bugs, broken links, runtime errors, security loopholes; fix immediately. (Note: workspace was rebuilt by a parallel spec-first build — git Phase 1 foundation + Phase 2.1 `linkedin_login.py` on disk; audited that code, did not resurrect prior-turn files.)
+- **Files Created / Modified:**
+  - Modified: `client_config.py` (USA-filter word-boundary/case/comma-state fixes, title-scoped domain mismatch, unknown-candidate typed rejection, duplicate `GraphQL` removed — `JD_KEYWORDS` now 70 unique, project-root resume resolution)
+  - Modified: `csv_store.py` (duplicate-header migration corruption fixed via raw-index map + extra-column preservation, `_to_int` junk-cell safety in followup/eligible/counts, `get_pending_recruiters` now honors `candidate_id`, `mark_replied` requires `sent`, `record_send` duplicate-sent guard, CSV formula-injection escaping, verification isolated to temp dir)
+  - Modified: `lock_util.py` (owner-token lock file — release cannot unlink a successor's lock; stale-lock reclaim after 600s; verification mocks `subprocess.run` instead of really running `taskkill /f /im winword.exe`)
+  - Modified: `linkedin_login.py` (lazy Playwright import — module import no longer crashes without playwright; `li_at` cookie required for session validity; `SESSION_FILE` used consistently; browser launch failures return `False` instead of raising)
+  - Modified: `test_client_config.py` (now exits 1 on any FAIL + regression cases), `recruiters.csv`/`email_sent_history.csv` (reset to canonical header-only — removed verification fixture rows), this entry + `PROJECT_STATE.md` audit section
+  - Created: `tests/test_audit_regressions.py` (12 regression tests)
+- **Key Contracts / Decisions Locked:** Domain mismatch + domain exclusion keywords scope to the declared title (first line, cut at first `.`/`!`/`|`); bench/W2 checks remain whole-post. Bare state codes are not a US signal; comma-state requires uppercase code as written. CSV sent-uniqueness `(candidate, recruiter_email)` is enforced in `record_send` (raises `ValueError`). Lock files carry `pid:uuid` tokens; stale reclaim default 600s.
+- **Handoff Notes for Next Skill:** Verified: `pytest tests -q` → 12 passed; `test_client_config.py` exit 0; `csv_store.py`/`lock_util.py` built-in verifications pass without touching real CSVs or Word processes; `env_loader.py` correctly fails names-only without `.env`; `client_config.py` correctly reports missing `clients/safi_resume.*`. Remaining known gaps (not bugs): Phase 2.2+ modules (`linkedin_scraper.py`, `main.py`, senders) not yet on disk; `clients/` empty so candidate validation fails until operator adds `safi_resume.docx`/`.pdf`. No broken internal doc links found; `docs/` spec suite internally consistent with the fixes above (JD count superseded: 71→70 unique).
+
+### 2026-12-17 — document-manager-team (Phase 2.2 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `linkedin_scraper.py` for Phase 2, Sub-Phase 2.2 — authenticated headless context from `session.json`, query builder with exact blueprint syntax, 6-pass scroll + "See more" expansion, post card extraction for downstream phases.
+- **Files Created / Modified:**
+  - Created: `linkedin_scraper.py` (authenticated headless context from `session.json`, query builder `"<Role> + C2C -hotlist -fulltime -\"available consultants\" -Bench"`, geoUrn=103644278/past-24h/date_posted, 6-pass scroll + "See more" expansion, post card extraction with email/profile/URL extraction, strict filtering `is_usa_job`/`matches_strict_filter`, batch scraping for all candidates)
+  - Verified: Query builder exact format, URL params (geoUrn, past-24h, date_posted), email regex, is_usa_job all test cases pass
+- **Handoff Notes for Next Skill:** Phase 2.2 complete. Scraper ready for Sub-Phase 2.3 (clipboard URL interceptor) and 2.4 (email/profile extraction). Next: Sub-Phase 2.3 — three-dots clipboard URL interceptor.
