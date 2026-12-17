@@ -292,3 +292,12 @@
   - Created: `test_client_config.py` (verification script)
   - Verified: All config imports cleanly, JD_KEYWORDS >= 60, helper functions work, `is_usa_job` and `matches_strict_filter` all test cases pass
 - **Handoff Notes for Next Skill:** Phase 1.3 complete. Config validated and ready. Next: Phase 1.4 — CSV auto-migration helpers for `recruiters.csv`/`email_sent_history.csv`, `lock_util.py` COM mutex + `taskkill /f /im winword.exe` helper.
+
+### 2026-12-17 — document-manager-team (Phase 1.4 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create flat CSV persistence module (`csv_store.py`) with canonical schemas, runtime auto-migration, read/append/update/de-duplication helpers for `recruiters.csv` and `email_sent_history.csv`.
+- **Files Created / Modified:**
+  - Created: `csv_store.py` (canonical 7-col recruiters.csv + 12-col email_sent_history.csv, auto-migration with safe defaults, UTF-8/newline-safe I/O, append_recruiter, has_sent_to de-dup, record_send/failed, update_followup, mark_replied, get_eligible_for_followup, get_oldest_unreplied_sent_timestamp, get_pipeline_counts)
+  - Verified: All 5 verification checks pass (missing CSV creation, auto-migration with safe defaults, multiline job_description round-trip, de-duplication, follow-up/replied updates)
+- **Handoff Notes for Next Skill:** Phase 1.4 complete. CSV store ready for integration with scraper, sender, follow-up, IMAP, and analytics modules. Next: Phase 1.5 — `lock_util.py` COM mutex + `taskkill /f /im winword.exe` recovery helper.
