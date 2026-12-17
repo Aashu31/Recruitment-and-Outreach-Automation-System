@@ -301,3 +301,12 @@
   - Created: `csv_store.py` (canonical 7-col recruiters.csv + 12-col email_sent_history.csv, auto-migration with safe defaults, UTF-8/newline-safe I/O, append_recruiter, has_sent_to de-dup, record_send/failed, update_followup, mark_replied, get_eligible_for_followup, get_oldest_unreplied_sent_timestamp, get_pipeline_counts)
   - Verified: All 5 verification checks pass (missing CSV creation, auto-migration with safe defaults, multiline job_description round-trip, de-duplication, follow-up/replied updates)
 - **Handoff Notes for Next Skill:** Phase 1.4 complete. CSV store ready for integration with scraper, sender, follow-up, IMAP, and analytics modules. Next: Phase 1.5 — `lock_util.py` COM mutex + `taskkill /f /im winword.exe` recovery helper.
+
+### 2026-12-17 — document-manager-team (Phase 1.5 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `lock_util.py` for Phase 1, Sub-Phase 1.5 — file-based COM mutex (`WordCOMLock`, `word_com_lock` context manager), hung Word cleanup (`cleanup_hung_word`, `cleanup_hung_word_if_needed`), thread-safe lock wrapper, Windows-only guard, usage example for `resume_customizer.py`.
+- **Files Created / Modified:**
+  - Created: `lock_util.py` (WordCOMLock class, `word_com_lock` context manager, `thread_safe_com_lock`, `LockTimeoutError`, `cleanup_hung_word`, `cleanup_hung_word_if_needed`, Windows-only guard, usage example docstring)
+  - Verified: All 7 checks pass (single-thread acquire/release, context manager, two threads serialize, timeout triggers, cleanup_hung_word safe, cleanup_if_needed safe, lock cleanup on exception)
+- **Handoff Notes for Next Skill:** Phase 1.5 complete. `lock_util.py` ready for `resume_customizer.py` integration via `thread_safe_com_lock()`. Phase 1 complete — all foundation modules ready for Phase 2 (LinkedIn session & scraper).

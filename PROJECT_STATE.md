@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 1.4 complete (`csv_store.py` with auto-migration, de-dup, verified); Phase 1.5 (`lock_util.py` COM mutex + `taskkill`) next |
+| Current Phase | Phase 1 complete (all 5 sub-phases verified); Phase 2 (`linkedin_login.py`, `linkedin_scraper.py`) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -35,6 +35,7 @@ Project root was empty before this turn. Created this turn:
 | `client_config.py` | Created — `CLIENTS`/`CANDIDATE_ROLES`/`JD_KEYWORDS` (71)/`NON_USA_INDICATORS` (14)/`BENCH_PHRASES` (10), `DOMAIN_MISMATCH_INDICATORS`, `is_usa_job`, `matches_strict_filter`, validation |
 | `test_client_config.py` | Created — verification script for config |
 | `csv_store.py` | Created — canonical schemas (7-col recruiters.csv, 12-col email_sent_history.csv), auto-migration, read/append/update/de-dup helpers, UTF-8/newline-safe I/O |
+| `lock_util.py` | Created — COM mutex (WordCOMLock, word_com_lock), hung Word cleanup (cleanup_hung_word), thread-safe lock, Windows guard, usage example |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
