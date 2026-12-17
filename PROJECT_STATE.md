@@ -27,6 +27,7 @@ Project root was empty before this turn. Created this turn:
 | `docs/09_Audits_and_QA.md` | Created — v1.0 QA spec (§1 QA model/Test Mode, §2 structured logging+redaction, §3 seven failure playbooks, §4 integrity audits D-1…D-7, §5 Pre-Live checkbox gate §§5.1–5.6, §6 post-run routine) |
 | `docs/10_Implementation_Plan.md` | Created — v1.0 build plan (§1 dependency-first strategy + gates G1–G5/G-Live, §2 Phases 1–5 roadmap, §3 Mermaid dependency graph/critical path, §4 12h sprint table + R-0→R-2 rollout, §5 risk/contingency table, §6 client onboarding playbook) |
 | `docs/11_Task_Breakdown.md` | Created — v1.0 task list (§1 conventions P0/P1/P2 + `[ ]`/`[x]`, §2 Phase 1 T-1.1…1.5, §3 Phase 2 T-2.1…2.5, §4 Phase 3 T-3.1…3.5, §5 Phase 4 T-4.1…4.4, §6 Phase 5 T-5.1…5.3, §7 sign-off T-6.1…6.2; 24 tasks, each Priority/Target Files/Steps/Acceptance) |
+| `README.md` | Created — root entry point (overview, 7 capabilities table, Mermaid sequence, repo tree, setup with exact pins/`.env`, daily workflows, candidate+hook guide, safety notes) |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 

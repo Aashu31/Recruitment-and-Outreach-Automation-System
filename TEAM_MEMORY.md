@@ -255,3 +255,12 @@
 - **Unblock (operator, admin PowerShell):** `Start-Service ssh-agent; ssh-add $env:USERPROFILE\.ssh\id_ed25519_aashu31` (enter passphrase), or `gh auth login` as Aashu31. Then push via SSH alias: `git remote set-url origin git@github-aashu31:Aashu31/Recruitment-and-Outreach-Automation-System.git; git push -u origin main`.
 - **Retry note:** operator restated both remote URLs (https + `git@github.com:Aashu31/...`); both push paths re-attempted immediately after — SSH still `Permission denied (publickey)` (agent stopped, key locked), HTTPS still 403 for `aashu3102`. URLs were already correct; blocker is solely credential unlock.
 - **Resolution (same day):** operator ran the exact `git remote add` / `branch -M main` / `push -u` sequence — remote/add-branch steps fine, push still 403 as `aashu3102` — then completed a `gh auth login --web` device flow signed in as **Aashu31** (`gh auth status` → `Logged in to github.com account Aashu31`). `git push -u origin main` then **succeeded**: remote `HEAD`/`refs/heads/main` = `e559783`, repo `isEmpty: false`, default branch `main`, pushed 2026-12-17T15:53:25Z, upstream tracking set. HTTPS via `gh` (Aashu31) is now the working push path; SSH key remains locked/unused.
+
+### 2026-12-17 — document-manager-team (README)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create clean minimal root `README.md` (title/overview, 7 core capabilities, Mermaid flow, repo tree, prerequisites/setup with exact pins + `.env` block, daily workflows, candidate/hook guide, safety notes) — no badges/emoji/hype, blueprint-exact values only.
+- **Files Created / Modified:**
+  - Created: `README.md` (168 lines, 8 sections)
+  - Modified: `TEAM_MEMORY.md` (this entry), `PROJECT_STATE.md` (README added to verified-on-disk)
+- **Handoff Notes for Next Skill:** README is the public entry point; keep it in sync with docs/03 (pins/env) and docs/10–11 (build order) on any change. Tree notes modules are built per docs/10 phases (spec-first repo: code lands Phase 1+).
