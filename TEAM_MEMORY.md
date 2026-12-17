@@ -310,3 +310,12 @@
   - Created: `lock_util.py` (WordCOMLock class, `word_com_lock` context manager, `thread_safe_com_lock`, `LockTimeoutError`, `cleanup_hung_word`, `cleanup_hung_word_if_needed`, Windows-only guard, usage example docstring)
   - Verified: All 7 checks pass (single-thread acquire/release, context manager, two threads serialize, timeout triggers, cleanup_hung_word safe, cleanup_if_needed safe, lock cleanup on exception)
 - **Handoff Notes for Next Skill:** Phase 1.5 complete. `lock_util.py` ready for `resume_customizer.py` integration via `thread_safe_com_lock()`. Phase 1 complete — all foundation modules ready for Phase 2 (LinkedIn session & scraper).
+
+### 2026-12-17 — document-manager-team (Phase 2.1 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `linkedin_login.py` for Phase 2, Sub-Phase 2.1 — headful Playwright Chromium login with `.env` pre-fill, manual fallback, 2FA/CAPTCHA operator completion, global navigation (`nav.global-nav`) detection, `session.json` persistence, headless validation helper, CLI entry point for Option 2.
+- **Files Created / Modified:**
+  - Created: `linkedin_login.py` (headful login flow, pre-fill from `.env`, manual entry fallback, 2FA/CAPTCHA wait, global nav detection via `nav.global-nav`, `session.json` storage state, `is_session_valid`/`load_session_state`/`clear_session`/`setup_linkedin_session_headless` helpers, CLI entry point for Option 2)
+  - Verified: Module imports cleanly, all function signatures correct, headful launch structure ready, global nav detection (`nav.global-nav`), session persistence, no credential leakage, headless validation helper
+- **Handoff Notes for Next Skill:** Phase 2.1 complete. `linkedin_login.py` ready for `main.py` Option 2 integration. Next: Phase 2.2 — `linkedin_scraper.py` (query builder, 6-pass scroll, clipboard URL interceptor, email extraction, strict filters).
