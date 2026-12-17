@@ -235,3 +235,14 @@
 - **Handoff Notes for Next Skill:**
   - Execute tasks literally in ID order flipping `[ ]`→`[x]` only on observed acceptance; T-3.5 proves hook-free generic path before any hook; T-4.2's SEND gate is owned by T-5.1 (`main.py`) per docs05 §6.3 — sender tasks must not invent their own bypass.
   - Priorities are PRD-locked (20 P0 / 4 P1 / 0 P2): P2 in §1.2 is a reserved definition for post-MVP polish, not a missed assignment.
+
+### 2026-12-17 — document-manager-team (GitHub connection)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Connect workspace to `https://github.com/Aashu31/Recruitment-and-Outreach-Automation-System`.
+- **Files Created / Modified:**
+  - Created: `.gitignore` (docs/06 §2.2 six entries + `__pycache__/`)
+  - Created: `.git/` (local repo, branch `main`)
+  - Modified: `TEAM_MEMORY.md` (this entry), `PROJECT_STATE.md` (GitHub bullet)
+- **Outcome (verified):** Remote repo confirmed **empty** via `gh repo view` (`isEmpty: true`) before connecting — no overwrite/conflict risk. `git init -b main` + `origin` → `https://github.com/Aashu31/Recruitment-and-Outreach-Automation-System.git` added; initial commit made locally with docs/01–11 + memory/state + `.gitignore` (14 files). **Push blocked (403):** `gh` is authenticated as `aashu3102`, repo owner is `Aashu31` — `Permission ...denied to aashu3102`. Local connection is complete; remote push awaits either (a) `gh auth login` as `Aashu31` then `git push -u origin main`, or (b) adding `aashu3102` as a repo collaborator.
+- **Handoff Notes for Next Skill:** Next agent/session: check `git remote -v` + `git status`; if push still pending and credentials fixed, run `git push -u origin main` (includes the local memory/state commit). Never commit `.env`/`session.json`/CSVs/`clients/`/`scratch/` (gitignored).
