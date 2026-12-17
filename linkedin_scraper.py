@@ -21,6 +21,104 @@ from env_loader import load_env
 
 
 # =============================================================================
+# Three-Dots Clipboard URL Interceptor (Sub-Phase 2.3)
+# =============================================================================
+
+def grant_clipboard_permissions(context: BrowserContext) -> None:
+    """
+    Grant clipboard-read and clipboard-write permissions to the browser context
+    for LinkedIn domain. Must be called after context creation and before navigation.
+    """
+    try:
+        context.grant_permissions(["clipboard-read", "clipboard-write"], origin="https://www.linkedin.com")
+    except Exception:
+        # Permissions may already be granted or not supported in some contexts
+        pass
+
+
+def extract_post_url_via_clipboard(page: Page, card: Locator, timeout_ms: int = 5000) -> str:
+    """
+    Three-Dots Clipboard URL Interceptor (Sub-Phase 2.3).
+    
+    Exact flow per blueprint:
+    1. Scroll card to center of viewport.
+    2. Clear clipboard via navigator.clipboard.writeText('').
+    3. Click the three-dots menu button (aria-label*='control menu for post').
+    5. Click "Copy link" menu item.
+    6. Read clipboard via navigator.clipboard.readText().
+    6. Strip query parameters from URL.
+    7. Dismiss any lingering menu with Escape.
+    
+    Returns:
+        Clean post URL (scheme + netloc + path only) or empty string on failure.
+    """
+    try:
+        # 1. Scroll card to center of viewport
+        card.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'smooth'})")
+        page.wait_for_timeout(300)  # Brief wait for scroll to complete
+        
+        # 2. Clear clipboard first to avoid stale URL contamination
+        page.evaluate("async () => await navigator.clipboard.writeText('')")
+        page.wait_for_timeout(200)
+        
+        # 3. Locate and click the three-dots menu button
+        menu_button = card.locator(THREE_DOTS_MENU_SELECTOR).first
+        if not menu_button.count():
+            return ""
+        
+        menu_button.click()
+        page.wait_for_timeout(500)  # Wait for dropdown to render
+        
+        # 4. Find and click "Copy link" menu item
+        copy_link = page.locator(COPY_LINK_MENU_ITEM).first
+        if not copy_link.count():
+            # Dismiss menu and return empty
+            page.keyboard.press("Escape")
+            return ""
+        
+        copy_link.click()
+        page.wait_for_timeout(500)  # Wait for clipboard write
+        
+        # 5. Read clipboard content
+        clipboard_text = page.evaluate("async () => await navigator.clipboard.readText()")
+        
+        # 7. Dismiss any lingering menu
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+        
+        # 6. Clean URL: strip query parameters, keep scheme + netloc + path
+        if clipboard_text and clipboard_text.startswith("https://www.linkedin.com"):
+            parsed = urllib.parse.urlsplit(clipboard_text.strip())
+            clean_url = urllib.parse.urlunsplit((
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                "",  # No query
+                ""   # No fragment
+            ))
+            return clean_url
+        
+        return ""
+        
+    except Exception as e:
+        # Graceful failure: dismiss menu, log warning, return empty
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+        # Log warning (no crash, no crash loop)
+        print(f"  [CLIPBOARD WARN] URL extraction failed: {type(e).__name__}")
+        return ""
+
+
+def extract_post_url_via_clipboard(page: Page, card: Locator, timeout_ms: int = 5000) -> str:
+    """
+    Alias for extract_post_url_via_clipboard for backward compatibility.
+    """
+    return extract_post_url_via_clipboard(page, card)
+
+
+# =============================================================================
 # Constants & Configuration
 # =============================================================================
 
@@ -51,7 +149,7 @@ EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 
 def create_authenticated_context(playwright, headless: bool = True) -> Tuple[Browser, BrowserContext]:
     """
-    Create authenticated browser context from session.json.
+    Create authenticated browser context from session.json with clipboard permissions.
     Returns (browser, context) tuple.
     Raises RuntimeError if session.json is missing/invalid.
     """
@@ -63,6 +161,8 @@ def create_authenticated_context(playwright, headless: bool = True) -> Tuple[Bro
 
     browser = playwright.chromium.launch(headless=True)
     context = browser.new_context(storage_state="session.json")
+    # Grant clipboard permissions for clipboard URL interceptor
+    grant_clipboard_permissions(context)
     return browser, context
 
 
@@ -258,8 +358,15 @@ def scrape_candidate_roles(candidate_id: str, browser: Browser, context: Browser
                 cards = collect_post_cards(page)
 
                 for card in cards:
+                    # Extract base post data (name, email, JD)
                     lead = extract_post_data(card)
                     lead["role"] = role  # Set the search role
+                    
+                    # Extract post URL via clipboard interceptor (Sub-Phase 2.3)
+                    post_url = extract_post_url_via_clipboard(page, card)
+                    if post_url:
+                        lead["post_url"] = post_url
+                    
                     # Apply strict filtering
                     passes, reason = matches_strict_filter(card, role)
                     if passes:

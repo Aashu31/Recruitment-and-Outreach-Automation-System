@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 2.2 complete (`linkedin_scraper.py` headless scrape, query, scroll, extraction); Phase 2.3 (clipboard URL interceptor) next |
+| Current Phase | Phase 2.3 complete (`linkedin_scraper.py` clipboard URL interceptor verified); Phase 2.4 (email/profile extraction) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -37,7 +37,7 @@ Project root was empty before this turn. Created this turn:
 | `csv_store.py` | Created — canonical schemas (7-col recruiters.csv, 12-col email_sent_history.csv), auto-migration, read/append/update/de-dup helpers, UTF-8/newline-safe I/O |
 | `lock_util.py` | Created — COM mutex (WordCOMLock, word_com_lock), hung Word cleanup (cleanup_hung_word), thread-safe lock, Windows guard, usage example |
 | `linkedin_login.py` | Created — headful Playwright login (Option 2), .env pre-fill, manual fallback, 2FA/CAPTCHA wait, global nav detection, session.json persistence, headless validation helper |
-| `linkedin_scraper.py` | Created — authenticated headless context from session.json, query builder exact syntax, 6-pass scroll + See more, post card extraction, strict filters |
+| `linkedin_scraper.py` | Created — authenticated headless context, query builder exact syntax, 6-pass scroll + See more, post card extraction, strict filters, clipboard URL interceptor (grant_clipboard_permissions, extract_post_url_via_clipboard, URL cleaning) |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
