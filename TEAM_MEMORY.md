@@ -273,3 +273,12 @@
   - Created: `clients/`, `scratch/`, `requirements.txt`, updated `.gitignore` (12 exact entries)
   - Verified: all 10 packages install/import, `playwright install` succeeds, Chromium launches, `.gitignore` protects all sensitive paths, Git status clean
 - **Handoff Notes for Next Skill:** Phase 1.1 complete and verified. Phase 1.2 (`client_config.py`, CSV auto-migration helpers, `lock_util.py` COM mutex + `taskkill /f /im winword.exe` helper) can begin. `docs/` already exists with full spec suite.
+
+### 2026-12-17 — document-manager-team (Phase 1.2 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `.env.example` template and environment loader/validation module (`env_loader.py`) for Phase 1, Sub-Phase 1.2 — exact variable names, locked model defaults, validation with clear errors, no secret leakage.
+- **Files Created / Modified:**
+  - Created: `.env.example` (10 variables, locked model defaults, comments), `env_loader.py` (load/validation logic, defaults, safe summary)
+  - Verified: missing required vars caught cleanly, defaults applied (`gemini-2.0-flash`, `llama-3.3-70b-versatile`, `meta-llama/llama-3.3-70b-instruct:free`), fallback warnings printed, config summary shows names only (no secrets)
+- **Handoff Notes for Next Skill:** Phase 1.2 complete. `env_loader.ensure_environment()` is the single entry point for all modules. Next: Phase 1.3 — `client_config.py` (CLIENTS/CANDIDATE_ROLES/JD_KEYWORDS), CSV auto-migration helpers, `lock_util.py` COM mutex + `taskkill` helper.

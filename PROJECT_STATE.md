@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 1.1 complete; Phase 1.2 (`client_config.py`, CSV helpers, `lock_util.py`) in progress |
+| Current Phase | Phase 1.2 complete (`.env.example`, `env_loader.py` verified); Phase 1.3 (`client_config.py`, CSV helpers, `lock_util.py`) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -30,6 +30,8 @@ Project root was empty before this turn. Created this turn:
 | `README.md` | Created — root entry point (overview, 7 capabilities table, Mermaid sequence, repo tree, setup with exact pins/`.env`, daily workflows, candidate+hook guide, safety notes) |
 | `requirements.txt` | Created — 10 pinned packages per blueprint; `playwright install` verified |
 | `.gitignore` | Updated — 12 exact entries (secrets, PII, CSVs, Python/Windows caches) |
+| `.env.example` | Created — 10 variables with locked model defaults (`gemini-2.0-flash`, `llama-3.3-70b-versatile`, `meta-llama/llama-3.3-70b-instruct:free`) |
+| `env_loader.py` | Created — load/validation module (`load_dotenv`, defaults, validation, safe summary, no secret leakage) |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
