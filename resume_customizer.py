@@ -53,11 +53,29 @@ except ImportError:
     Table = object  # type: ignore
     _Cell = object  # type: ignore
 
-try:
-    import pdf2docx
-    HAS_PDF2DOCX = True
-except ImportError:
-    HAS_PDF2DOCX = False
+# pdf2docx is imported lazily inside convert_pdf_to_docx() (never at module
+# import time) so importing resume_customizer cannot fail — or emit warnings
+# from pdf2docx/fitz — in headless/test environments without MS Word.
+HAS_PDF2DOCX = False
+_pdf2docx_module = None
+_pdf2docx_checked = False
+
+
+def _check_pdf2docx_available() -> bool:
+    """Lazily import pdf2docx once; cache the result. Never raises."""
+    global HAS_PDF2DOCX, _pdf2docx_module, _pdf2docx_checked
+    if _pdf2docx_checked:
+        return HAS_PDF2DOCX
+    _pdf2docx_checked = True
+    try:
+        import pdf2docx as _pdf2docx
+
+        _pdf2docx_module = _pdf2docx
+        HAS_PDF2DOCX = True
+    except Exception:
+        _pdf2docx_module = None
+        HAS_PDF2DOCX = False
+    return HAS_PDF2DOCX
 
 try:
     import pypdf
@@ -404,7 +422,7 @@ def convert_pdf_to_docx(pdf_path: Path, output_dir: Path) -> Path:
     Returns path to the converted DOCX in output_dir.
     Raises RuntimeError if conversion fails.
     """
-    if not HAS_PDF2DOCX:
+    if not _check_pdf2docx_available():
         raise RuntimeError("pdf2docx not installed. Run: pip install pdf2docx>=0.5.6")
 
     if not pdf_path.exists():
@@ -415,15 +433,21 @@ def convert_pdf_to_docx(pdf_path: Path, output_dir: Path) -> Path:
     stem = _sanitize_filename(pdf_path.stem)
     docx_path = output_dir / f"{stem}_converted.docx"
 
+    converter = None
     try:
-        converter = pdf2docx.Converter(str(pdf_path))
+        converter = _pdf2docx_module.Converter(str(pdf_path))
         converter.convert(str(docx_path), start=0, end=None)
-        converter.close()
     except Exception as e:
         # Clean up on failure
         if docx_path.exists():
             docx_path.unlink(missing_ok=True)
-        raise RuntimeError(f"pdf2docx conversion failed for {pdf_path}: {e}")
+        raise RuntimeError(f"pdf2docx conversion failed for {pdf_path}: {type(e).__name__}: {e}")
+    finally:
+        if converter is not None:
+            try:
+                converter.close()
+            except Exception:
+                pass
 
     if not docx_path.exists() or docx_path.stat().st_size == 0:
         raise RuntimeError(f"pdf2docx produced empty output: {docx_path}")
@@ -601,7 +625,7 @@ def _extract_experience_from_tables(doc: DocumentType) -> List[ExtractedSection]
                     para_idx += 1
                 blocks.append(ExtractedSection(
                     text=text,
-                    paragraph_indices=list(range(len(cell_refs))),
+                    paragraph_indices=[],  # Table cells live in table_cell_refs only
                     run_map=run_map,
                     element_type="table",
                     table_cell_refs=cell_refs,
@@ -674,7 +698,11 @@ def extract_skills_section(doc: DocumentType) -> ExtractedSection:
             text_parts.append("\n".join(table_texts))
 
     combined_text = "\n\n".join(text_parts) if text_parts else ""
-    all_para_indices = skills_para_indices + list(range(len(skills_para_indices), len(skills_para_indices) + len(skills_table_refs)))
+    # paragraph_indices holds ONLY real document paragraph indices.
+    # Table-cell entries live exclusively in table_cell_refs — fabricating
+    # paragraph indices for cells would make the run-level rewrite corrupt
+    # unrelated document paragraphs (heading/role lines at those indices).
+    all_para_indices = list(skills_para_indices)
 
     return ExtractedSection(
         text=combined_text.strip(),
@@ -768,24 +796,6 @@ def get_working_docx(candidate_id: str) -> Path:
     """
     source_path = resolve_source_resume(candidate_id)
     return prepare_working_docx(source_path, candidate_id)
-
-
-def cleanup_working_files(candidate_id: str, keep_pdf: bool = False) -> None:
-    """
-    Clean up working files in scratch/ for a candidate.
-    If keep_pdf=True, retain the final tailored PDF.
-    """
-    if not SCRATCH_DIR.exists():
-        return
-
-    candidate_safe = _sanitize_filename(candidate_id)
-    for file in SCRATCH_DIR.glob(f"{candidate_safe}_*"):
-        if keep_pdf and file.suffix.lower() == ".pdf":
-            continue
-        try:
-            file.unlink()
-        except OSError:
-            pass
 
 
 def build_tailoring_prompt(
@@ -892,22 +902,28 @@ def _get_provider_config(provider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _strip_markdown_fences(text: str) -> str:
     """
-    Strip markdown code fences (```json ... ``` or ``` ... ```) from LLM output.
-    Returns the inner content or original text if no fences found.
+    Strip markdown code fences and surrounding prose from LLM output.
+    Extracts the first fenced block (```json ... ``` or ``` ... ```)
+    anywhere in the text; otherwise extracts the outermost {...} span.
+    Returns the cleaned text (strict JSON parsing still applies after).
     """
-    text = text.strip()
-    # Match ```json ... ``` or ``` ... ```
-    fence_pattern = re.compile(r"^```(?:json)?\s*\n(.*?)\n```$", re.DOTALL | re.IGNORECASE)
-    match = fence_pattern.match(text)
-    if match:
-        return match.group(1).strip()
-    # Also handle case where there's just ``` at start/end without newline
-    if text.startswith("```") and text.endswith("```"):
-        inner = text[3:-3].strip()
-        if inner.startswith("json"):
-            inner = inner[4:].strip()
-        return inner
-    return text
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return cleaned
+
+    # First fenced block anywhere (handles leading/trailing prose)
+    fence_match = re.search(
+        r"```(?:json)?[^\n`]*\n(.*?)```", cleaned, re.DOTALL | re.IGNORECASE
+    )
+    if fence_match:
+        return fence_match.group(1).strip()
+
+    # No fences: if prose surrounds a JSON object, keep only {...} span
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        return cleaned[start : end + 1].strip()
+    return cleaned
 
 
 def _validate_llm_response(
@@ -921,10 +937,14 @@ def _validate_llm_response(
     # V-1: Strict JSON parse
     try:
         parsed = json.loads(response_text)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
         raise LLMValidationError(f"V-1: Invalid JSON - {e}")
 
-    # V-2: Exact key set (no missing, no extras)
+    # V-2 (precondition): top level must be an object, never a list/scalar
+    if not isinstance(parsed, dict):
+        raise LLMValidationError(
+            f"V-2: Top-level JSON must be an object, got {type(parsed).__name__}"
+        )
     if set(parsed.keys()) != REQUIRED_JSON_KEYS:
         missing = REQUIRED_JSON_KEYS - set(parsed.keys())
         extra = set(parsed.keys()) - REQUIRED_JSON_KEYS
@@ -981,6 +1001,13 @@ def _call_provider(provider_config: Dict[str, Any], prompt: str) -> str:
 
     payload = provider_config["payload_fn"](prompt, provider_config["model"])
     headers = provider_config["headers"]
+    api_key = str(provider_config.get("api_key") or "")
+
+    def _safe_error(message: str) -> str:
+        """Redact the provider API key if it ever appears in an error string."""
+        if api_key:
+            message = message.replace(api_key, "***")
+        return message
 
     try:
         resp = requests.post(
@@ -992,19 +1019,24 @@ def _call_provider(provider_config: Dict[str, Any], prompt: str) -> str:
     except requests.Timeout:
         raise LLMProviderError(f"{provider_config['name']}: Request timeout ({LLM_REQUEST_TIMEOUT}s)")
     except requests.RequestException as e:
-        raise LLMProviderError(f"{provider_config['name']}: Network error - {e}")
-
-    # HTTP error / rate limit
-    if resp.status_code >= 400:
         raise LLMProviderError(
-            f"{provider_config['name']}: HTTP {resp.status_code} - {resp.text[:200]}"
+            _safe_error(f"{provider_config['name']}: Network error ({type(e).__name__})")
         )
 
-    # Parse response
+    # HTTP error / rate limit (never include the response body: it must not
+    # be able to echo credentials/headers into logs)
+    if resp.status_code >= 400:
+        raise LLMProviderError(
+            f"{provider_config['name']}: HTTP {resp.status_code}"
+        )
+
+    # Parse response (resp.json() may raise ValueError on non-JSON bodies)
     try:
         text = provider_config["response_parser"](resp)
-    except (KeyError, IndexError, AttributeError) as e:
-        raise LLMProviderError(f"{provider_config['name']}: Response parse error - {e}")
+    except (KeyError, IndexError, AttributeError, TypeError, ValueError) as e:
+        raise LLMProviderError(
+            _safe_error(f"{provider_config['name']}: Response parse error ({type(e).__name__})")
+        )
 
     if not text or not text.strip():
         raise LLMProviderError(f"{provider_config['name']}: Empty response")
@@ -1024,6 +1056,15 @@ def call_llm_with_fallback(
     if not HAS_REQUESTS:
         print("  [LLM ERROR] requests library not installed")
         return None
+
+    # Load .env via env_loader (names/defaults only; never overrides
+    # already-set process variables, never logs secret values).
+    try:
+        from env_loader import load_env
+
+        load_env()
+    except Exception:
+        pass
 
     # Build provider configs from environment
     provider_configs = []
@@ -1057,6 +1098,9 @@ def call_llm_with_fallback(
             return validated
         except LLMValidationError as e:
             print(f"  [LLM] {provider_name} validation failed: {e}")
+            continue
+        except (AttributeError, TypeError, ValueError) as e:
+            print(f"  [LLM] {provider_name} validation failed unexpectedly ({type(e).__name__})")
             continue
 
     print("  [LLM ERROR] All providers exhausted")
@@ -1150,13 +1194,13 @@ def _rewrite_summary_section(doc: DocumentType, extraction: ResumeExtractionResu
     # The summary may span multiple paragraphs - combine and distribute
     # For simplicity, put all text in the first paragraph, clear the rest
     first_idx = extraction.summary.paragraph_indices[0]
-    if first_idx < len(paragraphs):
+    if 0 <= first_idx < len(paragraphs):
         _rewrite_paragraph_text(paragraphs[first_idx], rewritten_summary)
         rewritten = True
 
     # Clear subsequent summary paragraphs
     for idx in extraction.summary.paragraph_indices[1:]:
-        if idx < len(paragraphs):
+        if 0 <= idx < len(paragraphs):
             paragraphs[idx].text = ""
 
     return rewritten
@@ -1165,8 +1209,9 @@ def _rewrite_summary_section(doc: DocumentType, extraction: ResumeExtractionResu
 def _rewrite_experience_paragraphs(doc: DocumentType, extraction: ResumeExtractionResult, rewritten_paragraphs: List[str]) -> int:
     """
     Apply rewritten_paragraphs to the experience blocks.
-    Each experience block may contain multiple paragraphs (role header + bullets).
-    We rewrite the first paragraph of each block (the main content) and clear the rest.
+    Paragraph blocks: rewrite the first paragraph, clear the rest.
+    Table blocks (element_type == "table"): rewrite the first cell,
+    clear the remaining cells (borders/widths untouched).
     Returns count of blocks rewritten.
     """
     rewritten_count = 0
@@ -1175,19 +1220,42 @@ def _rewrite_experience_paragraphs(doc: DocumentType, extraction: ResumeExtracti
         if block_idx >= len(rewritten_paragraphs):
             break  # No more rewritten content available
 
+        new_text = rewritten_paragraphs[block_idx]
+
+        if block.element_type == "table" and block.table_cell_refs:
+            done = False
+            for table_idx, row_idx, col_idx in block.table_cell_refs:
+                if not (0 <= table_idx < len(doc.tables)):
+                    continue
+                table = doc.tables[table_idx]
+                if not (0 <= row_idx < len(table.rows)):
+                    continue
+                row = table.rows[row_idx]
+                if not (0 <= col_idx < len(row.cells)):
+                    continue
+                cell = row.cells[col_idx]
+                if cell.paragraphs:
+                    _rewrite_paragraph_text(
+                        cell.paragraphs[0], new_text if not done else ""
+                    )
+                    done = True
+            if done:
+                rewritten_count += 1
+            continue
+
         if not block.paragraph_indices:
             continue
 
         paragraphs = doc.paragraphs
         first_para_idx = block.paragraph_indices[0]
 
-        if first_para_idx < len(paragraphs):
-            _rewrite_paragraph_text(paragraphs[first_para_idx], rewritten_paragraphs[block_idx])
+        if 0 <= first_para_idx < len(paragraphs):
+            _rewrite_paragraph_text(paragraphs[first_para_idx], new_text)
             rewritten_count += 1
 
         # Clear remaining paragraphs in this block (bullets, etc.)
         for idx in block.paragraph_indices[1:]:
-            if idx < len(paragraphs):
+            if 0 <= idx < len(paragraphs):
                 paragraphs[idx].text = ""
 
     return rewritten_count
@@ -1202,24 +1270,27 @@ def _rewrite_skills_section(doc: DocumentType, extraction: ResumeExtractionResul
     rewritten_count = 0
     skill_idx = 0
 
-    # First, rewrite skills paragraphs
-    for para_idx in extraction.skills.paragraph_indices:
-        if skill_idx >= len(rewritten_skills):
-            break
-        if para_idx < len(doc.paragraphs):
-            _rewrite_paragraph_text(doc.paragraphs[para_idx], rewritten_skills[skill_idx])
-            rewritten_count += 1
-            skill_idx += 1
+    # First, rewrite skills paragraphs (real document indices only;
+    # table-only skills carry no paragraph indices, so nothing writes
+    # to unrelated document paragraphs).
+    if extraction.skills.element_type != "table":
+        for para_idx in extraction.skills.paragraph_indices:
+            if skill_idx >= len(rewritten_skills):
+                break
+            if 0 <= para_idx < len(doc.paragraphs):
+                _rewrite_paragraph_text(doc.paragraphs[para_idx], rewritten_skills[skill_idx])
+                rewritten_count += 1
+                skill_idx += 1
 
     # Then, rewrite table cell skills
     for table_idx, row_idx, col_idx in extraction.skills.table_cell_refs:
         if skill_idx >= len(rewritten_skills):
             break
-        if table_idx < len(doc.tables):
+        if 0 <= table_idx < len(doc.tables):
             table = doc.tables[table_idx]
-            if row_idx < len(table.rows):
+            if 0 <= row_idx < len(table.rows):
                 row = table.rows[row_idx]
-                if col_idx < len(row.cells):
+                if 0 <= col_idx < len(row.cells):
                     cell = row.cells[col_idx]
                     # Rewrite first paragraph in cell
                     if cell.paragraphs:
@@ -1233,22 +1304,30 @@ def _rewrite_skills_section(doc: DocumentType, extraction: ResumeExtractionResul
 def _cleanup_spacing_and_formatting(doc: DocumentType) -> None:
     """
     Post-rewrite cleanup:
-    - Remove consecutive blank paragraphs (more than 1 blank in a row)
-    - Preserve intentional single blank lines between sections
-    - Clean up empty paragraphs created during rewriting
+    - Blank paragraphs are emptied of stray run text.
+    - Consecutive blank paragraphs collapse to a single blank line
+      (extra blank elements removed via XML; single intentional blank
+      lines between sections are preserved).
+    Top-level document paragraphs only; table-cell paragraphs untouched.
     """
-    paragraphs = doc.paragraphs
+    # Snapshot first: removing elements while iterating doc.paragraphs
+    # would mutate the underlying sequence.
+    paragraphs = list(doc.paragraphs)
 
-    # We can't easily remove paragraphs from python-docx without XML manipulation
-    # Instead, we ensure blank paragraphs are truly empty (no stray spaces)
+    previous_blank = False
     for para in paragraphs:
         if para.text.strip() == "":
-            # Ensure completely empty
             for run in para.runs:
                 run.text = ""
-
-    # Note: python-docx doesn't support easy paragraph deletion
-    # The approach of clearing text is safer and preserves document structure
+            if previous_blank:
+                element = para._element
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    continue  # Still blank for the next comparison
+            previous_blank = True
+        else:
+            previous_blank = False
 
 
 def apply_llm_rewrite_to_docx(
@@ -1745,6 +1824,7 @@ def _run_default_pipeline(
     source_path: Path,
     working_docx_path: Path,
     job_description: str,
+    cleanup_working_docx: bool = False,
 ) -> str:
     """
     Default Phase 3.1-3.4 pipeline on a pristine working copy:
@@ -1780,7 +1860,10 @@ def _run_default_pipeline(
         extraction, job_description, candidate_name, target_role
     )
     if llm_result:
-        pdf_path = build_tailored_pdf(candidate_id, extraction, llm_result)
+        pdf_path = build_tailored_pdf(
+            candidate_id, extraction, llm_result,
+            cleanup_working_docx=cleanup_working_docx,
+        )
         if pdf_path is not None:
             return str(pdf_path)
         raise RuntimeError(
@@ -1794,6 +1877,8 @@ def _run_default_pipeline(
     compiled = compile_docx_to_pdf(
         working_docx_path, _build_pdf_output_path(candidate_name)
     )
+    if cleanup_working_docx:
+        cleanup_intermediate_docx(working_docx_path)
     return str(compiled)
 
 
@@ -1801,6 +1886,7 @@ def customize_resume(
     candidate: str,
     job_description: str,
     source_resume_path: Optional[str] = None,
+    cleanup_working_docx: bool = False,
 ) -> str:
     """
     Orchestration entry point (Sub-Phase 3.5), ready for gmail_sender.py
@@ -1813,7 +1899,9 @@ def customize_resume(
     a returned .docx is compiled via compile_docx_to_pdf(). Any hook
     error/invalid output logs a warning and falls back to the default
     pipeline on a pristine working copy. Originals in clients/ are
-    never modified.
+    never modified. With cleanup_working_docx=True, intermediate
+    working .docx files in scratch/ are removed after the final PDF
+    is verified (the PDF is always kept).
 
     Returns:
         str path to the tailored PDF in scratch/
@@ -1845,6 +1933,8 @@ def customize_resume(
                 raise ValueError(f"hook returned invalid output: {raw_output!r}")
             if hook_output.suffix.lower() == ".pdf":
                 print(f"  [CUSTOMIZER] Hook {hook_name} returned PDF: {hook_output}")
+                if cleanup_working_docx:
+                    cleanup_intermediate_docx(working_docx_path)
                 return str(hook_output)
             print(
                 f"  [CUSTOMIZER] Hook {hook_name} returned DOCX; "
@@ -1854,6 +1944,10 @@ def customize_resume(
                 hook_output, _build_pdf_output_path(candidate_name)
             )
             print(f"  [CUSTOMIZER] Hook {hook_name} PDF ready: {compiled_pdf}")
+            if cleanup_working_docx:
+                cleanup_intermediate_docx(hook_output)
+                if hook_output.resolve() != working_docx_path.resolve():
+                    cleanup_intermediate_docx(working_docx_path)
             return str(compiled_pdf)
         except Exception as e:
             print(
@@ -1867,7 +1961,8 @@ def customize_resume(
         print(f"  [CUSTOMIZER] No {hook_name} hook; using default tailoring pipeline")
 
     return _run_default_pipeline(
-        candidate_id, candidate_name, source_path, working_docx_path, job_description
+        candidate_id, candidate_name, source_path, working_docx_path,
+        job_description, cleanup_working_docx=cleanup_working_docx,
     )
 
 
@@ -1967,7 +2062,7 @@ def run_verification() -> bool:
         test_path.unlink(missing_ok=True)
 
     # Test PDF conversion path (requires pdf2docx and a test PDF)
-    if HAS_PDF2DOCX:
+    if _check_pdf2docx_available():
         print("  [OK] pdf2docx available")
     else:
         print("  [WARN] pdf2docx not installed (required for PDF inputs)")
