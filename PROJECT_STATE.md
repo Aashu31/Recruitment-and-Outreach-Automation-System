@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 2.4 complete (`linkedin_scraper.py` email/profile extraction verified); Phase 2.5 (strict filtering integration) next |
+| Current Phase | Phase 2 complete (2.1 login, 2.2 scrape, 2.3 clipboard URL, 2.4 contact extraction, 2.5 strict filtering + `recruiters.csv` persistence verified); Phase 3 (resume customization / LLM tailoring) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -37,13 +37,13 @@ Project root was empty before this turn. Created this turn:
 | `csv_store.py` | Created — canonical schemas (7-col recruiters.csv, 12-col email_sent_history.csv), auto-migration, read/append/update/de-dup helpers, UTF-8/newline-safe I/O |
 | `lock_util.py` | Created — COM mutex (WordCOMLock, word_com_lock), hung Word cleanup (cleanup_hung_word), thread-safe lock, Windows guard, usage example |
 | `linkedin_login.py` | Created — headful Playwright login (Option 2), .env pre-fill, manual fallback, 2FA/CAPTCHA wait, global nav detection, session.json persistence, headless validation helper |
-| `linkedin_scraper.py` | Created — authenticated headless context, query builder exact syntax, 6-pass scroll + See more, post card extraction, strict filters, clipboard URL interceptor (grant_clipboard_permissions, extract_post_url_via_clipboard, URL cleaning), email/profile extraction (mailto: priority, BeautifulSoup text-node regex, /in/ name cleaning, job description cleanup) |
+| `linkedin_scraper.py` | Created — authenticated headless context, query builder exact syntax, 6-pass scroll + See more, post card extraction, clipboard URL interceptor (grant_clipboard_permissions, extract_post_url_via_clipboard, URL cleaning), email/profile extraction (mailto: priority, BeautifulSoup text-node regex, /in/ name cleaning, job description cleanup), strict filtering `is_usa_job`/`matches_strict_filter` (word-boundary geo, bench/W2 exclusion, title-head domain mismatch), de-duplicated `recruiters.csv` persistence with scrape summary |
 | `TEAM_MEMORY.md` | Created — first handoff entry (document-manager-team, 2026-12-17) |
 | `PROJECT_STATE.md` | Created — this file |
 
-No source modules exist yet. The following are **specified contracts** from `docs/01_PRD.md`, to be created by implementation skills in FR order — not yet on disk:
+Phase 1 modules and Phase 2 modules (`linkedin_login.py`, `linkedin_scraper.py` incl. 2.5) are on disk (see table above). Remaining **specified contracts** from `docs/01_PRD.md`, to be created by implementation skills in FR order:
 
-`main.py`, `linkedin_login.py`, `session.json` (runtime-generated), `linkedin_scraper.py`, `resume_customizer.py`, `lock_util.py`, `*_customizer.py`, `gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`, `analytics.py`, `client_config.py`, `.env` (operator-provided), `recruiters.csv`, `email_sent_history.csv`, `analytics_report.html` (runtime-generated).
+`main.py`, `resume_customizer.py`, `*_customizer.py`, `gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`, `analytics.py`, `.env` (operator-provided), `analytics_report.html` (runtime-generated). `session.json`, `recruiters.csv`, and `email_sent_history.csv` are runtime-generated/ignored.
 
 ## Locked Decisions (do not contradict without a PRD revision)
 
@@ -93,4 +93,5 @@ No source modules exist yet. The following are **specified contracts** from `doc
 
 - **Verified:** `pytest tests -q` → 12 passed (`tests/test_audit_regressions.py`); `python test_client_config.py` exit 0; `python csv_store.py` + `python lock_util.py` built-in verifications pass; `env_loader.py` fails names-only without `.env` (expected); `client_config.py` validation correctly reports missing candidate resume (`clients/` is empty — operator action, not a code bug).
 - **Fixed:** USA filter rejected Indianapolis / lowercase `dallas, tx` and accepted `Java OR Python` (word-boundary + case-insensitive cities + comma-state only); domain mismatch was whole-text (title-scoped now); unknown candidate crashed with `KeyError` (now `(False, "unknown_candidate")`); duplicate `GraphQL` in `JD_KEYWORDS` (70 unique, supersedes "71" above); CSV migration corrupted columns after duplicate headers (raw-index map + extra columns preserved); junk `followup_count` cells crashed 3 functions (`_to_int`); `get_pending_recruiters(candidate_id)` ignored its argument; `mark_replied` could mark `failed` rows; `record_send` allowed duplicate sent rows (now guarded); CSV formula injection escaped; COM lock release could unlink a successor's lock (owner tokens) and crashed holders left stale locks forever (600s reclaim); `lock_util`/`csv_store` verifications killed real Word processes / deleted real CSVs (now mocked/temp-isolated); `linkedin_login` crashed at import without playwright and accepted pre-login cookies as valid sessions (lazy import + `li_at` required); `test_client_config.py` always exited 0 (now exits 1 on failure). Real CSVs reset to canonical header-only (verification fixture rows removed).
-- **Not yet on disk:** Phase 2.2+ modules (`linkedin_scraper.py`, `main.py`, senders, customizers, `analytics.py`) remain to be built per docs/10–11.
+- **Not yet on disk:** `main.py`, senders (`gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`), customizers (`resume_customizer.py`, `*_customizer.py`), `analytics.py` remain to be built per docs/10–11.
+- **Status note (Phase 2.5, 2026-12-17):** `linkedin_scraper.py` is now on disk and verified (2.1–2.5). The audit fixes listed above are **not** present in the current working tree: running `pytest tests -q` still fails 11/12 tests (`client_config`, `csv_store`, `lock_util`, `linkedin_login`); `tests/` remains untracked. The scraper's own `is_usa_job`/`matches_strict_filter` independently implement the word-boundary geographic guards and title-scoped domain mismatch. Re-run the audit fixes before relying on `client_config.matches_strict_filter` or `client_config.is_usa_job`.

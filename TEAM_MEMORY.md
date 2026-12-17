@@ -360,3 +360,18 @@
   - Modified: `linkedin_scraper.py` (added `extract_emails_from_card()`, `extract_recruiter_name()`, `clean_job_description()`, integrated into `extract_post_data()`, BeautifulSoup for text-node parsing, mailto: priority, /in/ name cleaning)
   - Verified: mailto: priority extraction, BeautifulSoup text-node regex, email deduplication, /in/ name cleaning (removes • 2nd, 3rd+ badges), job description cleanup (whitespace normalization, line break preservation)
 - **Handoff Notes for Next Skill:** Phase 2.4 complete. Contact extraction and post cleanup ready for integration with Sub-Phase 2.3 and 2.5. Next: Sub-Phase 2.5 — strict filtering integration with candidate-specific config.
+
+### 2026-12-17 - document-manager-team (Phase 2.5 Complete / Phase 2 done)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Complete Phase 2, Sub-Phase 2.5 in `linkedin_scraper.py`: `is_usa_job(post_text)` geographic validation, `matches_strict_filter(post_text, target_role, exclusion_keywords)` strict relevance/domain classification, and de-duplicated `recruiters.csv` persistence with scrape summary logging.
+- **Files Created / Modified:**
+  - Modified: `linkedin_scraper.py`
+    - `is_usa_job()`: whole-word `NON_USA_INDICATORS` rejection (so `India` no longer rejects `Indianapolis`), explicit US terms (`USA`, `United States`, `Remote - US`, `EST/PST/CST/MST`), comma/no-comma state signals with an ambiguity guard (`OR`/`IN`/`ME`/... require uppercase), and major US cities.
+    - `matches_strict_filter()`: returns `(is_match, status, reason)`; `non_usa`/`w2_only`/`bench_marketing`/`exclusion_keyword` are skipped, `mismatched_role` and `pending` are persisted. Domain mismatch is judged on the declared title's role head only (`_extract_declared_title` + `_role_head`), so body prose ("work with the QA team") and secondary skills ("Java Developer with DevOps") do not false-flag.
+    - `save_lead_to_csv()`: writes only `pending`/`mismatched_role` rows with an email via `csv_store.append_recruiter`; de-dupes on `(recruiter_email, post_url)` in-run, seeded from existing CSV rows so re-scrapes do not duplicate.
+    - `scrape_candidate_roles()`: uses `primary_role`/`exclusion_keywords`, shares one `seen_keys` set (the previous `set()` per card defeated dedupe), logs cards/emails/rejections/mismatch/saved counts, and returns inserted rows with exactly the 7 CSV keys.
+    - Removed the duplicate recursive `extract_post_url_via_clipboard` alias and the shadowed duplicate `extract_post_data`.
+    - `run_verification()`: now covers 2.2-2.5 including temp-dir CSV persistence, ISO timestamps, UTF-8 multiline JD, and dedupe.
+  - Verified: `python -m py_compile linkedin_scraper.py`; `python linkedin_scraper.py` -> all 8 checks pass; adversarial script (status enum, empty email, dedupe, geographic guards) passes.
+- **Handoff Notes for Next Skill:** Phase 2 complete (2.1 login, 2.2 scrape, 2.3 clipboard URL, 2.4 contact extraction, 2.5 filtering/persistence). Next: Phase 3 (resume customization / LLM tailoring) per docs/11 T-3.x. Note: `tests/test_audit_regressions.py` is untracked and still fails on `client_config`/`csv_store`/`lock_util`/`linkedin_login` (pre-existing; the audit fixes described in `PROJECT_STATE.md` are not present in the working tree) - outside this sub-phase's scope.
