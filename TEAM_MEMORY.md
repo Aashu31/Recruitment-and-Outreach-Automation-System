@@ -392,3 +392,33 @@
 - **Verification (2026-12-17):** `python -m py_compile` all 6 modules OK; `python -m pytest tests -q` → 12 passed; `python test_client_config.py` → all pass; `python csv_store.py` → all checks passed; `python lock_util.py` → all checks passed; `python linkedin_scraper.py` → all 8 checks passed; comprehensive temp audit script (env/config/CSV/lock/login/scraper/static secret + gitignore checks) → all passed; `git check-ignore` confirms 6 protected paths.
 - **Not live-testable here (operator/environment):** real LinkedIn Option 2 login with 2FA/CAPTCHA and live scrape (needs credentials + interactive browser); licensed MS Word COM `docx2pdf` conversion + hung-Word drill (needs licensed Word); `clients/safi_resume.docx`/`.pdf` missing (operator must add resume before `client_config.validate_clients_config()` passes — candidate would be excluded per GOV-7.2).
 - **Handoff Notes for Next Skill:** Phase 1 + Phase 2 audited, fixed, and verified; begin Phase 3 `resume_customizer.py` (T-3.1–T-3.5) per docs/10–11. Reuse shared filter/config from `client_config.py`; keep CSV I/O through `csv_store.py`; use `linkedin_scraper.create_authenticated_context`/`get_authenticated_browser` for reuse. Remember `env_loader.ensure_environment()` is the single env validation entry point and `lock_util.word_com_lock` wraps all COM calls.
+
+### 2026-12-17 — document-manager-team (Phase 3.1 Complete)
+
+- **Skill / Agent:** `document-manager-team`
+- **User Request Handled:** Create `resume_customizer.py` for Phase 3, Sub-Phase 3.1 — source resume resolution, PDF-to-DOCX conversion (`pdf2docx`), structural section extraction with node references for run-level XML rewrite.
+- **Files Created / Modified:**
+  - Created: `resume_customizer.py` (885 lines)
+    - `resolve_source_resume(candidate_id)` — resolves first existing resume from `CLIENTS[candidate_id].resume_candidates` (DOCX preferred over PDF), read-only from `clients/`
+    - `prepare_working_docx(source_path, candidate_id)` — copies DOCX to `scratch/` or converts PDF via `pdf2docx` into `scratch/`, never modifies `clients/`
+    - `convert_pdf_to_docx(pdf_path, output_dir)` — `pdf2docx` conversion with error handling and cleanup
+    - `extract_resume_sections(candidate_id)` — main pipeline returning `ResumeExtractionResult` with:
+      - `summary`: `ExtractedSection` with text, paragraph_indices, run_map
+      - `experience_paragraphs`: list of `ExtractedSection` (split on role headers: bold lines, "Company | Role | Dates" pattern)
+      - `skills`: `ExtractedSection` with paragraph + table cell refs, fallback scans all tables if no explicit skills heading
+      - `raw_paragraphs`, `raw_tables`: full document capture for reference
+    - `ExtractedSection` / `ResumeExtractionResult` dataclasses with `to_dict()` for serialization
+    - `build_tailoring_prompt(extraction, job_description, candidate_name, target_role)` — builds LLM prompt per docs/05 §4.2 JSON schema contract
+    - `cleanup_working_files(candidate_id, keep_pdf=False)` — cleans `scratch/` working files
+    - `get_working_docx(candidate_id)` — utility for downstream phases
+    - Robust heading normalization (case/whitespace flexible), section boundary detection, empty-section handling
+    - Clear error messages: `KeyError` for unknown candidate, `FileNotFoundError` for missing resume, `ValueError` for unsupported format
+    - `run_verification()` — self-test with mock DOCX verifying all extraction paths
+- **Verification (2026-12-17):**
+  - `python -m py_compile resume_customizer.py` → OK
+  - `python resume_customizer.py` → all 7 checks pass (section extraction, pdf2docx availability, filename sanitization, heading normalization)
+  - `python -m pytest tests -q` → 12 passed (existing regression suite unaffected)
+  - All Phase 1/2 module verifications still pass (`test_client_config.py`, `csv_store.py`, `lock_util.py`, `linkedin_scraper.py`)
+  - Comprehensive audit script → all checks pass
+  - Edge cases tested: missing resume → clear `FileNotFoundError`; non-standard heading casing/whitespace → normalized; empty sections → empty `ExtractedSection`; skills table without heading → detected via heuristic; clients/ never modified; all writes to `scratch/`
+- **Handoff Notes for Next Skill:** Phase 3.1 complete. Begin Phase 3.2 (LLM tailoring chain: Gemini → Groq → OpenRouter with JSON schema validation V-1…V-6) and Phase 3.3 (run-level XML rewrite preserving font/size/bold/italic/underline/colors/styles/alignment/section boundaries). Use `build_tailoring_prompt()` for prompt construction. `lock_util.word_com_lock` guards `docx2pdf` compilation. Candidate resume file still needed in `clients/` for end-to-end test (operator action).

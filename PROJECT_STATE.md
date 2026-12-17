@@ -7,7 +7,7 @@
 | Product | Recruitment and Outreach Automation System (LinkedIn & Gmail Automation System) |
 | Version | 1.0 (PRD baseline) |
 | Last Updated | 2026-12-17 |
-| Current Phase | Phase 1 + Phase 2 complete (1.1–1.5, 2.1–2.5); full Phase 1/2 code, security & requirements audit applied and verified (`pytest` 12/12); Phase 3 (resume customization / LLM tailoring) next |
+| Current Phase | Phase 1 + Phase 2 complete (1.1–1.5, 2.1–2.5); Phase 3.1 complete (resume_customizer.py source resolution, PDF-to-DOCX, section extraction); Phase 3.2 (LLM tailoring) + 3.3 (run-level XML rewrite) next |
 | Target Platform | Windows 10/11 + Python 3.10+ + Licensed MS Word (Client Application Mode, US C2C) |
 
 ## Verified on Disk (2026-12-17)
@@ -38,13 +38,14 @@ Project root was empty before this turn. Created this turn:
 | `lock_util.py` | Audited/fixed — COM mutex (`WordCOMLock`, `word_com_lock`) with `pid:uuid` ownership token in lock file, `stale_after=600s` reclaim (aged/dead-holder + atomic tombstone), ownership-checked release, timeout, `thread_safe_com_lock`, hung Word cleanup (`cleanup_hung_word`, `cleanup_hung_word_if_needed`), Windows guard, temp/mocked verification |
 | `linkedin_login.py` | Audited/fixed — lazy Playwright import (`TYPE_CHECKING`), headful login (Option 2), `.env` pre-fill + manual fallback, 2FA/CAPTCHA wait, `nav.global-nav` gate, validated `session.json` persistence (atomic; `li_at` cookie required; `SESSION_FILE` used consistently), browser/context closed in `finally`, failed login never saves session, headless validation helper |
 | `linkedin_scraper.py` | Audited/fixed — shared filter constants/logic imported from `client_config` (single source of truth), exact unquoted-role query + `past-24h`/`date_posted`/`geoUrn=103644278`, headless honoring + session validation, login/authwall/checkpoint redirect detection (verify + per-role abort), 6-pass scroll + "See more", validated clipboard URL canonicalization (clear before copy), hardened `mailto:`/regex email + `/in/` name/slug extraction, per-card and per-role exception isolation, de-duplicated persistence with exact 7-key leads, temp-isolated verification |
+| `resume_customizer.py` | Created — Phase 3.1: source resume resolution from `clients/` (read-only), PDF→DOCX via `pdf2docx` into `scratch/`, DOCX copy to `scratch/`, structural section extraction (Professional Summary, Project/Experience paragraphs, Technical Skills tables/bullets) with exact node references for run-level XML rewrite, edge-case handling (missing files, non-standard headings, empty sections, layout tables), `build_tailoring_prompt()` for LLM chain, verification script |
 | `tests/test_audit_regressions.py` | Added — 12-test audit regression suite (all passing) |
 | `TEAM_MEMORY.md` | Updated — handoff entries for all phases plus this audit |
 | `PROJECT_STATE.md` | Updated — audited status |
 
-Phase 1 modules and Phase 2 modules (`linkedin_login.py`, `linkedin_scraper.py` incl. 2.5) are on disk (see table above). Remaining **specified contracts** from `docs/01_PRD.md`, to be created by implementation skills in FR order:
+Phase 1 modules and Phase 2 modules (`linkedin_login.py`, `linkedin_scraper.py` incl. 2.5) are on disk (see table above). Phase 3.1 module (`resume_customizer.py`) is on disk. Remaining **specified contracts** from `docs/01_PRD.md`, to be created by implementation skills in FR order:
 
-`main.py`, `resume_customizer.py`, `*_customizer.py`, `gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`, `analytics.py`, `.env` (operator-provided), `analytics_report.html` (runtime-generated). `session.json`, `recruiters.csv`, and `email_sent_history.csv` are runtime-generated/ignored.
+`main.py`, `*_customizer.py`, `gmail_sender.py`, `followup_sender.py`, `imap_reply_detector.py`, `analytics.py`, `.env` (operator-provided), `analytics_report.html` (runtime-generated). `session.json`, `recruiters.csv`, and `email_sent_history.csv` are runtime-generated/ignored.
 
 ## Locked Decisions (do not contradict without a PRD revision)
 
