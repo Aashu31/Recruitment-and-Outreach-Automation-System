@@ -594,15 +594,14 @@ def _run_batch_execution(
         return []
     
     total_sent = 0
-    global_remaining = 0  # Will be set per candidate from their daily limit
-    
+
     try:
         # Run reply sync first if requested
         if run_reply_sync:
             console.print("[cyan]Running IMAP reply sync...[/cyan]")
             try:
                 sync_result = imap_reply_detector.sync_replies(test_mode=False)
-                console.print(f"[green]Reply sync: {result.new_replies_marked} marked[/green]")
+                console.print(f"[green]Reply sync: {sync_result.new_replies_marked} marked[/green]")
             except Exception as e:
                 console.print(f"[yellow]Reply sync failed: {e}[/yellow]")
         
@@ -679,6 +678,8 @@ def _run_batch_execution(
                             result.skipped_dupe_limit += 1
                         else:
                             result.failed += 1
+                    
+                    total_sent += result.sent
                     
                     console.print(f"  [green]Dispatched: {result.sent} sent, {result.skipped_dupe_limit} skipped, {result.failed} failed[/green]")
                     
