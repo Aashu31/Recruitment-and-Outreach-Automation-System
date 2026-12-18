@@ -10,6 +10,9 @@ scratch/
 recruiters.csv
 email_sent_history.csv
 
+# Generated analytics dashboard (regenerable runtime output)
+analytics_report.html
+
 # Standard Python/Windows ignore entries
 __pycache__/
 *.py[cod]

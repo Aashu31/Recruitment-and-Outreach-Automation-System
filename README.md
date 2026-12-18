@@ -74,6 +74,10 @@ Recruitment and Outreach/
 ├── analytics.py                # Funnel aggregation → analytics_report.html
 ├── lock_util.py                # Word COM file mutex + hung WINWORD.EXE recovery
 ├── requirements.txt            # Pinned Python dependencies (see Setup)
+├── setup.ps1                   # Windows setup helper (Python, venv, deps, Playwright)
+├── run.ps1                     # Windows launch helper (activates venv, runs main.py)
+├── run.bat                     # Windows batch launcher alternative
+├── .env.example                # Environment template (copy to .env)
 ├── .env                        # Secrets (gitignored — never commit)
 ├── session.json                # LinkedIn session state, local-only (gitignored)
 ├── recruiters.csv              # Lead pipeline state (gitignored)
@@ -83,6 +87,7 @@ Recruitment and Outreach/
 ├── scratch/                    # Tailored DOCX/PDF working files (gitignored)
 └── docs/                       # 01 PRD · 02 Flow · 03 TRD · 04 Database · 05 Backend
                                 # 06 Security · 07 UI/UX · 08 Governance · 09 QA · 10 Plan · 11 Tasks
+                                # RUNBOOK.md — Operator runbook & troubleshooting
 ```
 
 Modules are built in the phased order of `docs/10_Implementation_Plan.md` (tasks T-1.1…T-6.2 in `docs/11_Task_Breakdown.md`).
@@ -96,9 +101,25 @@ Modules are built in the phased order of `docs/10_Implementation_Plan.md` (tasks
 - Windows 10/11 with **licensed Microsoft Word** installed — required for COM automation via `docx2pdf`
 - Python 3.10+
 - Gmail account with **2-Step Verification** and an **App Password** (the main Google password is never used)
-- API keys for Gemini, Groq, and OpenRouter
+- API keys for at least one LLM provider: **Gemini** (primary), **Groq**, or **OpenRouter** (fallbacks)
 
-**Install**
+**Quick Start (Windows PowerShell)**
+
+```powershell
+# 1. Run the setup helper (checks Python, creates venv, installs deps, Playwright, directories, .env)
+.\setup.ps1
+
+# 2. Edit .env with your credentials (never commit .env)
+notepad .env
+
+# 3. Place candidate resume(s) in clients/ (e.g., clients/safi_resume.docx)
+
+# 4. Launch the application
+.\run.ps1
+# Or: python main.py
+```
+
+**Manual Install (if not using setup.ps1)**
 
 ```powershell
 pip install -r requirements.txt
@@ -123,6 +144,8 @@ GROQ_MODEL=llama-3.3-70b-versatile
 ```
 
 Model variables above are locked defaults and can be overridden in `.env` without code changes.
+
+> **Note:** At minimum, you need `GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`, and at least one LLM key (`GEMINI_API_KEY` preferred). LinkedIn credentials (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`) are only required for scraping (Option 1/8).
 
 ---
 
@@ -150,11 +173,24 @@ Later runs reuse `session.json` headlessly; an expired session stops scraping be
 4. Optional hook for custom tables/layouts: create `<candidate>_customizer.py` in the root (pattern: `safi_customizer.py`, `tanuja_customizer.py`) implementing
 
    ```python
-   def apply_customization(docx_path: str, candidate: dict, job_description: str) -> str: ...
+   def apply_customization(docx_path: str, candidate_id: str, job_description: str) -> str: ...
    ```
 
-   and register it for the candidate in `client_config.py`. `gmail_sender.py`'s `customize_resume()` dispatch runs the generic rewrite first, then the hook, then the locked PDF compile; a hook failure falls back to the generic DOCX.
-5. Verify the candidate in **Test Mode** (docs/09 checklist) and get Admin authorization before any Live send.
+   - `docx_path`: Path to the working DOCX copy in `scratch/`
+   - `candidate_id`: Canonical candidate key (e.g., `"safi"`), matches `CLIENTS` keys
+   - `job_description`: Raw JD text for contextual tailoring
+   - **Returns:** Path to tailored output (`.pdf` in `scratch/` returned as-is; `.docx` compiled to PDF via locked Word COM)
+
+   Register the hook in `client_config.py` via `CANDIDATE_SETTINGS["<candidate>"]["customizer_module"] = "<candidate>_customizer"`. The dispatch in `resume_customizer.py` runs the generic rewrite first, then the hook; a hook error falls back to the default pipeline on a pristine working copy.
+5. Verify the candidate in **Test Mode** (see `docs/RUNBOOK.md`) and get Admin authorization before any Live send.
+
+---
+
+## Documentation
+
+- **Operator Runbook & Troubleshooting:** `docs/RUNBOOK.md` — first-time setup, daily workflows, common Windows issues, and recovery procedures
+- **Implementation Plan & Tasks:** `docs/10_Implementation_Plan.md`, `docs/11_Task_Breakdown.md`
+- **Governance & Audits:** `docs/08_Governance_Rules.md`, `docs/09_Audits_and_QA.md`
 
 ---
 
