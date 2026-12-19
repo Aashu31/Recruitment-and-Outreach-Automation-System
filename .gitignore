@@ -1,6 +1,9 @@
 # Secrets & credentials (docs/06 §2.2 — never commit)
 .env
 session.json
+# Playwright persistent LinkedIn profile (cookies/localStorage/device trust)
+linkedin_profile/
+.session-*.tmp
 
 # Candidate PII & tailored working files
 clients/

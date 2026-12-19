@@ -3,7 +3,7 @@ LinkedIn Content Search & Scraper Module
 Recruitment and Outreach Automation System
 
 Authenticated headless scraping of US C2C recruiter posts with:
-- Session.json authentication (headless)
+- Persistent profile (linkedin_profile/) authentication, session.json fallback (headless)
 - Exact query syntax with geoUrn=103644278, past-24h, date_posted sort
 - 6-pass scroll with "See more" expansion
 - Post card extraction for downstream clipboard URL interceptor and email/profile extraction
@@ -445,15 +445,41 @@ def _is_auth_redirect_url(url: object) -> bool:
     )
 
 
-def create_authenticated_context(playwright, headless: bool = True) -> Tuple[Browser, BrowserContext]:
+def create_authenticated_context(playwright, headless: bool = True) -> Tuple[Optional[Browser], BrowserContext]:
     """
-    Create authenticated browser context from session.json with clipboard permissions.
-    Returns (browser, context) tuple.
-    Raises RuntimeError if session.json is missing/invalid.
+    Create an authenticated browser context with clipboard permissions.
+
+    Preference order:
+    1. Persistent profile (linkedin_profile/) when it exists - keeps the
+       same cookies/localStorage/device trust as the Option 2 login, with
+       the operator's detected real timezone/locale (never a hardcoded
+       foreign timezone, fake geolocation, or proxy; the US geoUrn search
+       parameter below is a search filter, unrelated to browser context).
+    2. session.json fallback via a regular browser context (unchanged
+       call shape; Chromium inherits the OS timezone/locale here, matching
+       the values detected at login).
+
+    Returns (browser, context); browser is None for a persistent context
+    (closing the context closes the browser). Callers must guard
+    ``browser.close()`` accordingly.
+    Raises RuntimeError if neither source yields an authenticated session.
     """
+    if linkedin_login.has_persistent_profile():
+        try:
+            context = playwright.chromium.launch_persistent_context(
+                user_data_dir=str(linkedin_login.get_profile_dir()),
+                headless=headless,
+                **linkedin_login.get_login_context_options(),
+            )
+            grant_clipboard_permissions(context)
+            return None, context
+        except Exception:
+            pass  # fall through to the session.json context below
+
     if not linkedin_login.is_session_valid():
         raise RuntimeError(
-            "session.json not found or invalid (missing authenticated li_at cookie). "
+            "session.json not found or invalid (missing authenticated li_at cookie) "
+            "and no persistent linkedin_profile/ is available. "
             "Run Option 2 (Setup/Test LinkedIn Login Session) in main.py to create a valid session."
         )
 
@@ -500,10 +526,14 @@ def verify_session(context: BrowserContext) -> bool:
             pass
 
 
-def get_authenticated_browser(playwright, headless: bool = True) -> Tuple[Browser, BrowserContext]:
+def get_authenticated_browser(playwright, headless: bool = True) -> Tuple[Optional[Browser], BrowserContext]:
     """
     Get authenticated browser and context, with validation.
     Reusable for Option 8 batch mode (single session init).
+
+    After the session verifies as authenticated, session.json is
+    atomically refreshed from the live context so renewed cookies are
+    not lost between runs (a refresh failure never fails the scrape).
     """
     browser, context = create_authenticated_context(playwright, headless=headless)
     if not verify_session(context):
@@ -512,13 +542,18 @@ def get_authenticated_browser(playwright, headless: bool = True) -> Tuple[Browse
         except Exception:
             pass
         try:
-            browser.close()
+            if browser is not None:
+                browser.close()
         except Exception:
             pass
         raise RuntimeError(
             "LinkedIn session expired or invalid. "
             "Run Option 2 (Setup/Test LinkedIn Login Session) in main.py to re-authenticate."
         )
+    try:
+        linkedin_login.refresh_session_from_context(context)
+    except Exception:
+        pass  # refresh is best-effort; the verified session is still usable
     return browser, context
 
 

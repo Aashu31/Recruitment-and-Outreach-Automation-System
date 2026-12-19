@@ -42,7 +42,7 @@ console = Console()
 
 MENU_OPTIONS = [
     ("1", "Scraping", "Run LinkedIn C2C job scraping for active candidate"),
-    ("2", "Login / Session", "Headful LinkedIn login (2FA/CAPTCHA) → session.json"),
+    ("2", "Login / Session", "Headful LinkedIn login (2FA/CAPTCHA) -> session.json + persistent profile"),
     ("3", "Outreach", "Send cold emails via Gmail (gmail_sender)"),
     ("4", "Follow-Up", "Send threaded follow-ups (followup_sender)"),
     ("5", "Reply Sync", "Sync IMAP replies & mark threads (imap_reply_detector)"),
@@ -68,7 +68,7 @@ def _print_header() -> None:
             Text("RECRUITMENT & OUTREACH AUTOMATION SYSTEM", style="bold cyan"),
             vertical="middle"
         ),
-        subtitle="Phase 5 • LinkedIn & Gmail Automation (US C2C)",
+        subtitle="Phase 5 - LinkedIn & Gmail Automation (US C2C)",
         border_style="cyan",
         padding=(1, 2),
     ))
@@ -94,14 +94,22 @@ def _print_status_panel() -> None:
     table.add_column("Status", style="green")
     
     for key, value in env_vars.items():
-        status = "✅ Set" if value else "❌ Missing"
+        status = "[OK] Set" if value else "[MISSING] Missing"
         table.add_row(key, status)
     
     console.print(table)
     
     # Session status
     session_exists = Path("session.json").exists()
-    console.print(f"[bold]session.json:[/bold] {'✅ Found' if session_exists else '❌ Missing'}")
+    console.print(f"[bold]session.json:[/bold] {'[OK] Found' if session_exists else '[MISSING] Missing'}")
+    try:
+        profile_exists = linkedin_login.has_persistent_profile()
+    except Exception:
+        profile_exists = False
+    console.print(
+        f"[bold]linkedin_profile/:[/bold] "
+        f"{'[OK] Found (persistent login)' if profile_exists else 'Not created yet (created by Option 2)'}"
+    )
     
     # Client validation
     try:
@@ -109,9 +117,9 @@ def _print_status_panel() -> None:
         if errors:
             console.print("[red]Client config errors:[/red]")
             for err in errors:
-                console.print(f"  [red]• {err}[/red]")
+                console.print(f"  [red]- {err}[/red]")
         else:
-            console.print("[green]Client config: ✅ Valid[/green]")
+            console.print("[green]Client config: [OK] Valid[/green]")
     except Exception as e:
         console.print(f"[red]Client config check failed: {e}[/red]")
     
@@ -145,7 +153,7 @@ def _prompt_confirm_send(summary: Dict[str, Any]) -> bool:
     console.print()
     console.print(Panel(
         Text.from_markup(
-            f"[bold red]⚠  LIVE SEND CONFIRMATION REQUIRED ⚠[/bold red]\n\n"
+            f"[bold red]!!!  LIVE SEND CONFIRMATION REQUIRED !!![/bold red]\n\n"
             f"[bold]Candidate:[/bold] {summary['candidate']}\n"
             f"[bold]Role:[/bold] {summary['role']}\n"
             f"[bold]Recipients:[/bold] {summary['recipient_count']}\n"
@@ -177,6 +185,7 @@ def _run_login_session() -> None:
     """Run headful LinkedIn login session setup."""
     console.print("[cyan]Starting headful LinkedIn login (Option 2)...[/cyan]")
     console.print("[dim]This will open a browser window for 2FA/CAPTCHA completion.[/dim]")
+    console.print("[dim]A location panel will show your timezone/locale and the public-IP city LinkedIn will see - verify it before signing in.[/dim]")
     try:
         success = linkedin_login.setup_linkedin_session(headful=True, login_timeout=300.0)
         if success:
@@ -300,9 +309,9 @@ def _run_batch_mode() -> None:
         Text.from_markup(
             "[bold]AUTOMATED BATCH MODE (Option 8)[/bold]\n\n"
             "Runs end-to-end pipeline for selected candidates:\n"
-            "  1. Scrape LinkedIn leads → recruiters.csv\n"
+            "  1. Scrape LinkedIn leads -> recruiters.csv\n"
             "  2. Load pending leads from recruiters.csv\n"
-            "  3. SEND gate → Dispatch cold emails (gmail_sender)\n"
+            "  3. SEND gate -> Dispatch cold emails (gmail_sender)\n"
             "  4. Optional: Follow-up batch (followup_sender)\n"
             "  5. Optional: Reply sync (imap_reply_detector)\n"
             "  6. Final summary table"
@@ -396,7 +405,7 @@ def _select_batch_candidates() -> List[str]:
     for i, cid in enumerate(candidates, 1):
         name = client_config.CLIENTS[cid].get("name", cid)
         has_resume = any(Path(p).exists() for p in client_config.CLIENTS[cid].get("resume_candidates", []))
-        status = "✅" if has_resume else "⚠️  (no resume)"
+        status = "[OK]" if has_resume else "[MISSING] (no resume)"
         console.print(f"  [cyan]{i}[/cyan]. {name} ({cid}) {status}")
     
     console.print("  [cyan]q[/cyan]. Back to menu")
@@ -447,9 +456,9 @@ def _run_batch_mode() -> None:
         Text.from_markup(
             "[bold]AUTOMATED BATCH MODE (Option 8)[/bold]\n\n"
             "Runs end-to-end pipeline for selected candidates:\n"
-            "  1. Scrape LinkedIn leads → recruiters.csv\n"
+            "  1. Scrape LinkedIn leads -> recruiters.csv\n"
             "  2. Load pending leads from recruiters.csv\n"
-            "  2. SEND gate → Dispatch cold emails (gmail_sender)\n"
+            "  2. SEND gate -> Dispatch cold emails (gmail_sender)\n"
             "  3. Optional: Follow-up batch (followup_sender)\n"
             "  4. Optional: Reply sync (imap_reply_detector)\n"
             "  5. Final summary table"
@@ -548,7 +557,7 @@ def _select_batch_candidates() -> List[str]:
     for i, cid in enumerate(candidates, 1):
         name = client_config.CLIENTS[cid].get("name", cid)
         has_resume = any(Path(p).exists() for p in client_config.CLIENTS[cid].get("resume_candidates", []))
-        status = "✅" if has_resume else "⚠️  (no resume)"
+        status = "[OK]" if has_resume else "[MISSING] (no resume)"
         console.print(f"  [cyan]{i}[/cyan]. {name} ({cid}) {status}")
     
     console.print("  [cyan]q[/cyan]. Back to menu")
@@ -818,7 +827,7 @@ def main() -> int:
     if config_errors:
         console.print("[red]Client configuration errors:[/red]")
         for err in config_errors:
-            console.print(f"  [red]• {err}[/red]")
+            console.print(f"  [red]- {err}[/red]")
         return 1
     
     # Main loop
