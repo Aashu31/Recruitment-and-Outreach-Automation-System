@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import os
 import signal
+import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
@@ -33,6 +34,7 @@ import linkedin_scraper
 import gmail_sender
 import followup_sender
 import imap_reply_detector
+import analytics
 
 # =============================================================================
 # Configuration & Constants
@@ -171,11 +173,106 @@ def _prompt_confirm_send(summary: Dict[str, Any]) -> bool:
     return response == "SEND"
 
 
+def _logged_in_candidate_id() -> Optional[str]:
+    """
+    Candidate whose registered email matches the logged-in LinkedIn
+    account (LINKEDIN_EMAIL in .env), or None. The email itself is
+    never printed or logged.
+    """
+    try:
+        load_env()
+    except Exception:
+        pass
+    login_email = (os.getenv("LINKEDIN_EMAIL", "") or "").strip().lower()
+    if not login_email:
+        return None
+    for cid, profile in client_config.CLIENTS.items():
+        if (profile.get("email") or "").strip().lower() == login_email:
+            return cid
+    return None
+
+
+def _select_candidate() -> Optional[str]:
+    """
+    Select a single candidate from client_config.CLIENTS.
+
+    Preference: the candidate matching the logged-in LinkedIn account
+    (auto-selected, no prompt). If no email matches but only one
+    candidate is configured, that candidate is used directly.
+    Otherwise shows the numbered list (q = back). Returns candidate_id
+    or None (back).
+    """
+    candidates = list(client_config.CLIENTS.keys())
+    if not candidates:
+        console.print("[red]No candidates configured in client_config.py[/red]")
+        return None
+
+    logged_in_candidate = _logged_in_candidate_id()
+    if logged_in_candidate:
+        name = client_config.CLIENTS[logged_in_candidate].get("name", logged_in_candidate)
+        console.print(
+            f"[green][OK] Logged-in LinkedIn account matches candidate: "
+            f"{name} ({logged_in_candidate}) — using it.[/green]"
+        )
+        return logged_in_candidate
+
+    if len(candidates) == 1:
+        only = candidates[0]
+        name = client_config.CLIENTS[only].get("name", only)
+        console.print(
+            f"[green][OK] Only one candidate configured — using it: {name} ({only}).[/green]"
+        )
+        return only
+
+    console.print("\n[bold]Select Candidate:[/bold]")
+    for i, cid in enumerate(candidates, 1):
+        name = client_config.CLIENTS[cid].get("name", cid)
+        console.print(f"  [cyan]{i}[/cyan]. {name} ({cid})")
+    console.print("  [cyan]q[/cyan]. Back to menu")
+
+    while True:
+        choice = Prompt.ask("Select option", choices=[str(i) for i in range(1, len(candidates) + 1)] + ["q"])
+        if choice.lower() == "q":
+            return None
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(candidates):
+                return candidates[idx]
+        except ValueError:
+            pass
+        console.print("[red]Invalid choice[/red]")
+
+
 def _run_scraping(candidate_id: str) -> None:
     """Run LinkedIn scraping for a candidate."""
     console.print(f"[cyan]Starting scraping for candidate: {candidate_id}[/cyan]")
+    if not linkedin_login.is_session_valid() and not linkedin_login.has_persistent_profile():
+        console.print("[red]LinkedIn session not found. Run Option 2 first.[/red]")
+        return
+    browser = context = None
     try:
-        leads = linkedin_scraper.scrape_all_candidates(candidate_id)
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser, context = linkedin_scraper.get_authenticated_browser(
+                playwright, headless=True
+            )
+            try:
+                leads = linkedin_scraper.scrape_candidate_roles(
+                    candidate_id, browser, context
+                )
+            finally:
+                try:
+                    if context is not None:
+                        context.close()
+                except Exception:
+                    pass
+                try:
+                    if browser is not None:
+                        browser.close()
+                except Exception:
+                    pass
+                browser = context = None
         console.print(f"[green]Scraping complete. Found {len(leads)} leads.[/green]")
     except Exception as e:
         console.print(f"[red]Scraping failed: {type(e).__name__}: {e}[/red]")
@@ -297,9 +394,19 @@ def _run_reply_sync(test_mode: bool = True) -> None:
 
 
 def _run_analytics() -> None:
-    """Generate analytics report (placeholder for analytics.py)."""
-    console.print("[yellow]Analytics module not yet implemented (Phase 5.3).[/yellow]")
-    console.print("[dim]Will generate analytics_report.html from recruiters.csv & email_sent_history.csv[/dim]")
+    """Generate analytics_report.html from the CSVs via analytics.py and open it."""
+    console.print("[cyan]Generating analytics report from recruiters.csv & email_sent_history.csv...[/cyan]")
+    try:
+        report_path = analytics.run_analytics_report()
+        size = report_path.stat().st_size if report_path.exists() else 0
+        console.print(f"[green]Analytics report generated: {report_path} ({size} bytes)[/green]")
+        try:
+            webbrowser.open(report_path.resolve().as_uri())
+            console.print("[dim]Opened analytics_report.html in your default browser.[/dim]")
+        except Exception:
+            console.print(r"[dim]Open it manually with: Start-Process .\analytics_report.html[/dim]")
+    except Exception as e:
+        console.print(f"[red]Analytics failed: {type(e).__name__}: {e}[/red]")
 
 
 def _run_batch_mode() -> None:

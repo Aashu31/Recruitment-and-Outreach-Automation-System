@@ -47,11 +47,18 @@ SESSION_FILE = Path("session.json")
 PROFILE_DIR = Path("linkedin_profile")
 LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login"
 LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/"
-GLOBAL_NAV_SELECTOR = "nav.global-nav"  # Authenticated feed global navigation
+# Authenticated-header indicators on the LinkedIn feed. LinkedIn removed the
+# old `nav.global-nav` class from its markup (verified live: .global-nav is
+# absent while the header search box and "Me" profile button are present on
+# authenticated pages), so probe any of these instead. Callers always check
+# the auth-redirect URL first, so a logged-out header cannot false-positive.
+GLOBAL_NAV_SELECTOR = "nav.global-nav, button[aria-label*='Me'], input[placeholder*='Search']"
 LOGIN_FORM_SELECTOR = "form.login__form"
 USERNAME_SELECTOR = "#username"
 PASSWORD_SELECTOR = "#password"
 SUBMIT_SELECTOR = "button[type='submit']"
+# Standard LinkedIn login inputs (session_key is the current form field name)
+LOGIN_INPUT_SELECTOR = "input[name='session_key'], #username"
 
 # Cookie LinkedIn uses to represent an authenticated session.
 SESSION_COOKIE_NAME = "li_at"
@@ -60,7 +67,15 @@ SESSION_COOKIE_NAME = "li_at"
 POLL_INTERVAL_SECONDS = 2.5
 
 # URL path markers that mean "not authenticated yet".
-_AUTH_WALL_MARKERS = ("/login", "/checkpoint", "/authwall", "/uas/login", "/signup")
+_AUTH_WALL_MARKERS = ("/login", "/checkpoint", "/authwall", "/uas/", "/signup")
+
+# URL path prefixes that mean "authenticated LinkedIn surface".
+_AUTHENTICATED_PATH_PREFIXES = (
+    "/feed", "/mynetwork", "/jobs", "/in/", "/messaging", "/notifications",
+)
+
+# URLs used for the filtered cookie read during polling.
+_LINKEDIN_COOKIE_URLS = ["https://www.linkedin.com", "https://linkedin.com"]
 
 # Proxy environment variables watched for the diagnostics panel. Only the
 # variable NAMES are ever reported - never their values (they may embed
@@ -577,6 +592,19 @@ def print_login_diagnostics(
 # Atomic Session Capture
 # =============================================================================
 
+def _verify_saved_session_file() -> bool:
+    """Verify session.json on disk: non-empty, valid JSON, has session cookie."""
+    try:
+        session_path = _session_path()
+        if not session_path.is_file() or session_path.stat().st_size <= 0:
+            return False
+        with open(session_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        return _state_has_li_at(state)
+    except Exception:
+        return False
+
+
 def _atomic_write_session_state(state: dict) -> bool:
     """
     Atomically write a validated storage state to session.json.
@@ -606,6 +634,11 @@ def _atomic_write_session_state(state: dict) -> bool:
                 pass
         os.replace(tmp_path, session_path)
         tmp_path = None
+        # Verified (size > 0 + valid JSON + session cookie) before callers
+        # are allowed to treat the capture as successful / break the loop.
+        if not _verify_saved_session_file():
+            print("  [SESSION WARN] Saved session.json failed verification; treating capture as failed.")
+            return False
         return True
     except Exception as e:
         print(f"  [SESSION ERROR] Failed to save session: {type(e).__name__}")
@@ -648,12 +681,77 @@ def _storage_state_from_context(context: "BrowserContext") -> Optional[dict]:
     return state if isinstance(state, dict) else None
 
 
-def _capture_context_to_session(context: "BrowserContext") -> bool:
-    """Capture a context's storage state to session.json if authenticated."""
+def _fetch_linkedin_cookies(context: "BrowserContext") -> Tuple[list, bool]:
+    """
+    Read LinkedIn cookies, trying the URL-filtered variant first and the
+    unfiltered call as fallback (httpOnly/partitioning quirks can make one
+    variant miss the session cookie). Returns (cookies, browser_closed).
+    Only exception class names are ever logged.
+    """
+    filtered: list = []
+    try:
+        result = context.cookies(list(_LINKEDIN_COOKIE_URLS))
+        filtered = result if isinstance(result, list) else []
+        if _cookies_have_li_at(filtered):
+            return filtered, False
+    except TypeError:
+        pass  # strict/fake callable without URL-arg support -> fallback below
+    except Exception as e:
+        if _is_closed_error(e):
+            return [], True
+        print(f"  [LOGIN WARN] Filtered cookie read failed: {type(e).__name__}; retrying unfiltered.")
+    # Fallback: unfiltered read (also covers the filtered call returning
+    # no session cookie due to partitioning quirks).
+    try:
+        result = context.cookies()
+        unfiltered = result if isinstance(result, list) else []
+        if _cookies_have_li_at(unfiltered):
+            return unfiltered, False
+        return (unfiltered or filtered), False
+    except TypeError:
+        return filtered, False
+    except Exception as e:
+        if _is_closed_error(e):
+            return [], True
+        print(f"  [LOGIN WARN] Cookie read failed: {type(e).__name__}")
+        return filtered, False
+
+
+def _capture_context_to_session(
+    context: "BrowserContext", cookies_hint: Optional[list] = None
+) -> bool:
+    """
+    Capture a context to session.json if authenticated.
+
+    Resilient order:
+    1. When the polling loop already fetched cookies this tick
+       (`cookies_hint` with a session cookie), write the cookies-based
+       state first - fast and immune to a slow/hung storage_state() call
+       on a persistent profile.
+    2. Otherwise try the full storage_state() snapshot.
+    3. If storage_state() raises/fails or lacks the session cookie, fall
+       back to a direct context.cookies() -> session.json capture.
+    Every write is atomic and verified before returning True. Only
+    exception class names are logged.
+    """
+    if _cookies_have_li_at(cookies_hint):
+        print("  [LOGIN] Saving session.json from captured cookies...")
+        if _atomic_write_session_state({"cookies": list(cookies_hint or []), "origins": []}):
+            return True
+        # fall through to the richer storage_state snapshot on write failure
+
     state = _storage_state_from_context(context)
-    if state is None:
+    if _state_has_li_at(state):
+        return _atomic_write_session_state(state)  # type: ignore[arg-type]
+
+    # Fallback: cookies() -> session.json (storage_state unavailable)
+    cookies, closed = _fetch_linkedin_cookies(context)
+    if closed:
         return False
-    return _atomic_write_session_state(state)
+    if _cookies_have_li_at(cookies):
+        print("  [LOGIN] Saving session.json from cookies fallback...")
+        return _atomic_write_session_state({"cookies": list(cookies), "origins": []})
+    return False
 
 
 def _save_session(context: "BrowserContext") -> bool:
@@ -710,9 +808,23 @@ def _is_auth_wall_url(url: str) -> bool:
     return any(marker in path for marker in _AUTH_WALL_MARKERS)
 
 
-def _is_authenticated_url(url: str) -> bool:
-    """True when on the LinkedIn feed (/feed) or a profile (/in/...) page."""
+def _url_path(url: str) -> str:
+    """Path component of a URL for state-transition logging (no query secrets)."""
     if not url:
+        return ""
+    try:
+        return urllib.parse.urlsplit(url).path or ""
+    except ValueError:
+        return ""
+
+
+def _is_authenticated_url(url: str) -> bool:
+    """
+    True when on an authenticated LinkedIn surface: /feed, /mynetwork,
+    /jobs, /in/..., /messaging, /notifications - and never on a
+    login/uas/checkpoint/authwall URL.
+    """
+    if not url or _is_auth_wall_url(url):
         return False
     try:
         parsed = urllib.parse.urlsplit(url)
@@ -722,7 +834,44 @@ def _is_authenticated_url(url: str) -> bool:
     if host and host not in ("www.linkedin.com", "linkedin.com"):
         return False
     path = (parsed.path or "").lower()
-    return path == "/feed" or path.startswith("/feed/") or path == "/in" or path.startswith("/in/")
+    for prefix in _AUTHENTICATED_PATH_PREFIXES:
+        base = prefix.rstrip("/")
+        if path == base or path.startswith(base + "/"):
+            return True
+    return False
+
+
+def _context_pages(context: "BrowserContext", primary_page: Optional["Page"] = None) -> list:
+    """All open pages: context.pages (when readable) plus the primary page."""
+    pages: list = []
+    try:
+        listed = getattr(context, "pages", None)
+        if listed:
+            for candidate in list(listed):
+                if candidate is not None and candidate not in pages:
+                    pages.append(candidate)
+    except Exception:
+        pass
+    if primary_page is not None and primary_page not in pages:
+        pages.insert(0, primary_page)
+    return pages
+
+
+def _find_authenticated_page_url(
+    context: "BrowserContext", primary_page: Optional["Page"] = None
+) -> str:
+    """
+    First authenticated LinkedIn URL across ALL open pages in the context
+    (login may complete in a secondary/new page while the initial page
+    still shows login/checkpoint). Returns "" when no open page is on an
+    authenticated surface (callers must not mistake the primary login URL
+    for an authenticated one).
+    """
+    for candidate in _context_pages(context, primary_page):
+        url = _safe_page_url(candidate)
+        if _is_authenticated_url(url):
+            return url
+    return ""
 
 
 def _poll_and_capture(
@@ -741,18 +890,32 @@ def _poll_and_capture(
       browser_closed=True instead of raising, so a session captured on an
       earlier tick survives.
     """
-    current_url = _safe_page_url(page)
-    if _is_auth_wall_url(current_url):
-        return False, current_url, False
-    try:
-        cookies = context.cookies()
-    except Exception as e:
-        return False, current_url, _is_closed_error(e)
+    primary_url = _safe_page_url(page)
+    # Inspect ALL open pages: login may complete in a new/secondary page
+    # while the initial page reference still shows login/checkpoint.
+    auth_url = _find_authenticated_page_url(context, page)
+    current_url = auth_url or primary_url
+
+    cookies, closed = _fetch_linkedin_cookies(context)
+    if closed:
+        return False, current_url, True
     if not _cookies_have_li_at(cookies):
         return False, current_url, False
+    # Session cookie present. Capture only once past the auth wall: either
+    # some page reached an authenticated surface, or the primary page is
+    # no longer on login/checkpoint/authwall.
+    if not auth_url and _is_auth_wall_url(primary_url):
+        return False, primary_url, False
     if current_url and current_url == last_saved_url:
         return False, current_url, False
-    saved = _capture_context_to_session(context)
+    print(
+        f"  [LOGIN] Detected authenticated session on "
+        f"{_url_path(current_url) or _url_path(primary_url) or '(unknown path)'}, "
+        f"saving session.json..."
+    )
+    saved = _capture_context_to_session(context, cookies_hint=cookies)
+    if saved:
+        print("  [LOGIN] Authenticated session captured and verified in session.json.")
     return saved, current_url, False
 
 
@@ -775,7 +938,8 @@ def _wait_for_login_with_polling(
     Poll for login completion while continuously capturing the session.
 
     Returns (authenticated, captured, browser_closed):
-    - authenticated: confirmed on /feed or a profile page with global nav
+    - authenticated: a verified capture exists and some open page is on an
+      authenticated surface (or the global nav is present)
     - captured: a valid session.json snapshot was saved during polling
     - browser_closed: the operator closed the browser (polling stopped
       gracefully; any earlier capture is already safely on disk)
@@ -793,12 +957,16 @@ def _wait_for_login_with_polling(
         if closed:
             return False, captured, True
 
-        # Authentication is confirmed on the feed/profile page. Keep
-        # polling until a capture has happened so we never declare
-        # success without a saved session.
-        if _is_authenticated_url(current_url) and _is_global_nav_present(page):
-            if captured:
-                return True, captured, False
+        # Authentication is confirmed once a verified capture exists AND
+        # any open page is on an authenticated surface (/feed, /mynetwork,
+        # /jobs, /in/..., /messaging, /notifications). The global-nav probe
+        # is only a secondary signal for variant post-login URLs - it must
+        # never veto an otherwise verified capture (that caused the hang).
+        if captured and _is_authenticated_url(current_url):
+            return True, captured, False
+        if captured and _is_global_nav_present(page):
+            print("  [LOGIN] Authenticated global navigation detected; session already captured.")
+            return True, captured, False
 
         now = time.monotonic()
         if now >= deadline:
@@ -826,11 +994,38 @@ def _wait_for_global_nav(page: "Page", timeout: float = 120.0) -> bool:
         return False
 
 
+def _login_inputs_visible(page: "Page") -> bool:
+    """
+    True only when the standard LinkedIn login inputs are actually present.
+    Uses a locator count/visibility probe; falls back to a short form
+    selector wait for page-like objects without locator support. Never
+    blocks for long when already past login or on a variant form.
+    """
+    try:
+        locator = page.locator(LOGIN_INPUT_SELECTOR)
+        if locator.count():
+            try:
+                return bool(locator.first.is_visible())
+            except Exception:
+                return True
+        return False
+    except Exception:
+        try:
+            page.wait_for_selector(LOGIN_FORM_SELECTOR, timeout=2000)
+            return True
+        except Exception:
+            return False
+
+
 def _fill_login_form(page: "Page", email: str, password: str) -> bool:
     """
-    Fill the LinkedIn login form with credentials.
-    Returns True if form was filled, False if form not found.
+    Fill the LinkedIn login form with credentials - only when the standard
+    login inputs are visible. Skips cleanly (False, no blocking) when
+    already past login or on a variant form; polling then takes over.
+    Returns True if form was filled, False if form not present/filled.
     """
+    if not _login_inputs_visible(page):
+        return False
     try:
         page.wait_for_selector(LOGIN_FORM_SELECTOR, timeout=10000)
         page.fill(USERNAME_SELECTOR, email)
@@ -941,17 +1136,24 @@ def setup_linkedin_session(
             page.set_default_navigation_timeout(60000)
             page.goto(LINKEDIN_LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
 
-            # Fill credentials if provided (skipped when the persistent
-            # profile is already authenticated and redirected to the feed)
-            if email and password and not _is_authenticated_url(_safe_page_url(page)):
+            # Fill credentials only if provided, no open page is already on
+            # an authenticated surface, and the standard inputs are visible
+            # (variant/already-authenticated sessions skip straight to polling).
+            already_authenticated = _is_authenticated_url(
+                _find_authenticated_page_url(context, page)
+            )
+            if email and password and not already_authenticated:
                 print("  [LOGIN] Pre-filling credentials from .env...")
                 if not _fill_login_form(page, email, password):
-                    print("  [LOGIN WARN] Login form not found, will wait for manual entry")
+                    print("  [LOGIN WARN] Login inputs not visible (already past login or variant form); "
+                          "waiting for manual entry / polling for completion.")
             elif not (email and password):
                 print("  [LOGIN] Waiting for manual credential entry...")
 
             print("  [LOGIN] Waiting for login completion (incl. 2FA/CAPTCHA)...")
             print("  [LOGIN] Session is captured continuously as soon as login succeeds.")
+            print("  [LOGIN] Detection checks all open browser pages; if the feed is visible, "
+                  "allow a few seconds, or press Ctrl+C to stop safely (a captured session.json is kept).")
             authenticated, captured, closed = _wait_for_login_with_polling(
                 context, page, timeout=login_timeout, poll_interval=poll_interval
             )

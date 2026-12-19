@@ -11,6 +11,7 @@ Authenticated headless scraping of US C2C recruiter posts with:
 
 import os
 import re
+import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -412,11 +413,17 @@ SEARCH_PARAMS = {
     "geoUrn": "103644278",         # United States
 }
 
-# Selectors
+# Selectors. NOTE: LinkedIn now renders post cards as plain DIVs with
+# obfuscated/hashed class names, so the legacy class selectors below no
+# longer match anything (verified live). Current cards are located
+# structurally via each post's "control menu" button and marked with
+# data-scraper-card (see _mark_post_cards); legacy selectors remain as a
+# fallback for older markup (e.g. the feed).
 POST_CARD_SELECTOR = "div.feed-shared-update-v2, div.occludable-update, div.update-components-actor"
-SEE_MORE_SELECTOR = "button.see-more-less__see-more, button[data-test-id='see-more'], button.feed-shared-inline-show-more-text__see-more-less-toggle"
+POST_CARD_MARKER_SELECTOR = "div[data-scraper-card='1']"
+SEE_MORE_SELECTOR = "button.see-more-less__see-more, button[data-test-id='see-more'], button.feed-shared-inline-show-more-text__see-more-less-toggle, button:has-text('See more')"
 POST_TEXT_SELECTOR = "div.feed-shared-text, div.update-components-text, span.break-words"
-THREE_DOTS_MENU_SELECTOR = "button[aria-label*='control menu for post'], button[data-control-name='post_menu'], button[aria-label*='More actions']"
+THREE_DOTS_MENU_SELECTOR = "button[aria-label*='control menu' i], button[data-control-name='post_menu'], button[aria-label*='More actions' i]"
 COPY_LINK_MENU_ITEM = "div[role='menuitem']:has-text('Copy link'), button:has-text('Copy link'), a:has-text('Copy link')"
 
 # Email regex (matches standard email format)
@@ -512,8 +519,9 @@ def verify_session(context: BrowserContext) -> bool:
         page.goto("https://www.linkedin.com/feed/", wait_until="domcontentloaded", timeout=30000)
         if _is_auth_redirect_url(getattr(page, "url", "")):
             return False
-        # Check for global navigation (authenticated)
-        page.wait_for_selector("nav.global-nav", timeout=10000)
+        # Check for the authenticated header (combined selector: LinkedIn
+        # dropped the old .global-nav class; see linkedin_login.GLOBAL_NAV_SELECTOR)
+        page.wait_for_selector(linkedin_login.GLOBAL_NAV_SELECTOR, timeout=10000)
         if _is_auth_redirect_url(getattr(page, "url", "")):
             return False
         return True
@@ -624,12 +632,98 @@ def expand_see_more_buttons(page: Page) -> int:
     return clicked
 
 
+_MARK_POST_CARDS_JS = """
+() => {
+  const root = document.querySelector('main') || document;
+  document.querySelectorAll('[data-scraper-card]').forEach(e => e.removeAttribute('data-scraper-card'));
+  const label = b => (b.getAttribute('aria-label') || '').toLowerCase();
+  const statsKey = el => [
+    el.querySelectorAll('button').length,
+    el.querySelectorAll("a[href*='/in/']").length,
+    (el.innerText || '').length,
+  ].join('|');
+  const btns = Array.from(root.querySelectorAll('button'))
+    .filter(b => label(b).includes('control menu'));
+  const seen = new Set();
+  let marked = 0;
+  for (const btn of btns) {
+    // Card = first DIV ancestor that looks like a whole post (reaction /
+    // action buttons + post text), not just the author header row.
+    let el = btn.parentElement;
+    let card = null;
+    while (el && el.tagName === 'DIV') {
+      const buttons = el.querySelectorAll('button').length;
+      const textLen = (el.innerText || '').length;
+      if (buttons >= 3 && textLen > 100) { card = el; break; }
+      el = el.parentElement;
+    }
+    if (!card) continue;
+    // Climb single-child wrapper DIVs (identical stats) to the outermost
+    // wrapper that still contains exactly this one post.
+    while (card.parentElement && card.parentElement.tagName === 'DIV'
+        && statsKey(card.parentElement) === statsKey(card)) {
+      card = card.parentElement;
+    }
+    if (!seen.has(card)) {
+      seen.add(card);
+      card.setAttribute('data-scraper-card', '1');
+      marked++;
+    }
+  }
+  return marked;
+}
+"""
+
+
+def _mark_post_cards(page: Page) -> int:
+    """
+    Mark current post-card containers with data-scraper-card="1" via a
+    structural JS heuristic (hashed CSS classes make class selectors
+    useless). Returns how many cards were marked (0 on any failure).
+    """
+    try:
+        marked = page.evaluate(_MARK_POST_CARDS_JS)
+    except Exception:
+        return 0
+    return marked if isinstance(marked, int) and not isinstance(marked, bool) and marked > 0 else 0
+
+
+def _wait_for_post_cards(page: Page, timeout_ms: int = 30000) -> bool:
+    """
+    Wait until post cards are rendered: marked structural cards first,
+    legacy class-selector cards as fallback. Raises TimeoutError with
+    diagnostics (handled per-role by the caller) instead of hanging on a
+    single stale selector.
+    """
+    deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
+    while True:
+        if _mark_post_cards(page) > 0:
+            return True
+        try:
+            if page.locator(POST_CARD_SELECTOR).count() > 0:
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                "Timed out waiting for LinkedIn post cards "
+                f"(marked=0, legacy selector={POST_CARD_SELECTOR!r})"
+            )
+        try:
+            page.wait_for_timeout(500)
+        except Exception:
+            time.sleep(0.25)
+
+
 def collect_post_cards(page: Page) -> List[Locator]:
     """
     Return list of post card locators currently rendered in the feed.
+    Prefers structurally marked cards (current LinkedIn markup); falls
+    back to the legacy class selector.
     """
-    cards = page.locator(POST_CARD_SELECTOR).all()
-    return cards
+    if _mark_post_cards(page) > 0:
+        return page.locator(POST_CARD_MARKER_SELECTOR).all()
+    return page.locator(POST_CARD_SELECTOR).all()
 
 
 # =============================================================================
@@ -697,7 +791,7 @@ def scrape_candidate_roles(candidate_id: str, browser: Browser, context: Browser
                         "Aborting scrape."
                     )
                     break
-                page.wait_for_selector(POST_CARD_SELECTOR, timeout=15000)
+                _wait_for_post_cards(page, timeout_ms=30000)
 
                 # 6 scroll passes with "See more" expansion (TRD §3.2-3.3)
                 for _ in range(6):
